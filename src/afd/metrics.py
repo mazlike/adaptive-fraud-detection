@@ -1,11 +1,12 @@
-"""Streaming evaluation metrics.
+"""Метрики потоковой оценки.
 
-Primary metric is PR-AUC (average precision) because fraud prevalence is 0.1-2%:
-- accuracy is meaningless (predict-all-legitimate gives ~99% accuracy, fraud recall = 0);
-- ROC-AUC is too optimistic under severe imbalance (enormous true-negative mass inflates it);
-- PR-AUC focuses on the positive class and is sensitive to both precision and recall.
+Основная метрика — PR-AUC (average precision), поскольку fraud prevalence равна
+0.1-2%:
+- accuracy малоинформативна: predict-all-legitimate даёт около 99%;
+- ROC-AUC слишком оптимистична при severe imbalance;
+- PR-AUC чувствительна к precision и recall положительного класса.
 
-Rolling-window PR-AUC tracks quality degradation and recovery around drift points.
+Rolling-window PR-AUC отслеживает degradation и recovery вокруг drift points.
 """
 
 from __future__ import annotations
@@ -13,11 +14,11 @@ from __future__ import annotations
 from typing import Literal
 
 import numpy as np
-from sklearn.metrics import average_precision_score, f1_score
+from sklearn.metrics import average_precision_score, f1_score, precision_recall_curve
 
 
 def pr_auc(y_true: np.ndarray, y_score: np.ndarray) -> float:
-    """Area under the Precision-Recall curve (average precision).
+    """Площадь под Precision-Recall curve (average precision).
 
     Returns float('nan') if ``y_true`` contains a single class.
     """
@@ -34,7 +35,7 @@ def rolling_pr_auc(
     window: int,
     min_samples: int = 10,
 ) -> np.ndarray:
-    """Rolling-window PR-AUC, one value per batch.
+    """Rolling-window PR-AUC, одно значение на batch.
 
     For batch ``i`` the window covers batches ``max(0, i-window+1)..i``.
     Returns NaN where the window has fewer than ``min_samples`` or a single class.
@@ -57,7 +58,7 @@ def f1_at_threshold(
     y_score: np.ndarray,
     threshold: float = 0.5,
 ) -> float:
-    """F1 score at a fixed decision threshold on P(fraud)."""
+    """F1 score при фиксированном decision threshold на P(fraud)."""
     y_true = np.asarray(y_true)
     y_score = np.asarray(y_score)
     if y_true.size == 0:
@@ -68,12 +69,31 @@ def f1_at_threshold(
     return float(f1_score(y_true, y_pred, zero_division=0))
 
 
+def best_f1_threshold(
+    y_true: np.ndarray,
+    y_score: np.ndarray,
+    default: float = 0.5,
+) -> float:
+    """Выбирает threshold с максимальным F1 на прошлом validation window."""
+    y_true = np.asarray(y_true)
+    y_score = np.asarray(y_score)
+    if y_true.size == 0 or len(np.unique(y_true)) < 2:
+        return float(default)
+    precision, recall, thresholds = precision_recall_curve(y_true, y_score)
+    if thresholds.size == 0:
+        return float(default)
+    f1 = 2.0 * precision[:-1] * recall[:-1] / np.maximum(
+        precision[:-1] + recall[:-1], np.finfo(float).eps
+    )
+    return float(np.clip(thresholds[int(np.nanargmax(f1))], 0.0, 1.0))
+
+
 def recall_at_budget(
     y_true: np.ndarray,
     y_score: np.ndarray,
     labels_spent: int | np.ndarray,
 ) -> float:
-    """Recall achievable under a fixed labeling budget.
+    """Recall, достижимый при фиксированном labeling budget.
 
     ``labels_spent`` is either an int (top-``labels_spent`` samples by score are
     labeled) or a boolean mask of labeled samples. Recall is the share of all
@@ -104,7 +124,7 @@ def recovery_time(
     drift_batch: int,
     level: float = 0.95,
 ) -> int | None:
-    """Batches until PR-AUC returns to ``level`` of its pre-drift value.
+    """Число batches до возврата PR-AUC к ``level`` pre-drift значения.
 
     The pre-drift reference is the mean PR-AUC over batches before ``drift_batch``.
     Returns the number of post-drift batches until the first batch where
@@ -125,7 +145,7 @@ def recovery_time(
 
 
 def detection_delay(detected_batches: list[int], ground_truth: list[int]) -> list[float | None]:
-    """Detection delay per ground-truth drift point.
+    """Detection delay для каждой ground-truth drift point.
 
     For each ground-truth point, finds the first detected alarm at or after it
     and returns ``alarm_batch - drift_batch``. Returns None if no alarm follows.
@@ -147,7 +167,7 @@ def false_alarm_count(
     ground_truth: list[int],
     tolerance: int = 0,
 ) -> int:
-    """Number of alarms not matching any ground-truth drift point.
+    """Число alarms, не совпавших с ground-truth drift point.
 
     An alarm matches a drift point if ``|alarm - gt| <= tolerance``.
     """
@@ -162,7 +182,7 @@ def labels_spent_series(
     decisions: list[dict],
     batch_indices: list[int],
 ) -> list[int]:
-    """Cumulative labels spent per batch from labeling decisions."""
+    """Cumulative labels spent на batch из labeling decisions."""
     spent_by_batch: dict[int, int] = {}
     for d in decisions:
         spent_by_batch[d["batch_index"]] = d.get("labels_spent", 0)

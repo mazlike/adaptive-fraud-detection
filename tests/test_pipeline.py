@@ -1,4 +1,4 @@
-"""Stage 5 tests for the config-driven experiment runner."""
+"""Тесты Stage 5 для config-driven experiment runner."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from pathlib import Path
 
 from afd.pipeline import ExperimentPipeline
 from afd.run import run_sweep
+import pandas as pd
 
 
 def _config(tmp_path: Path) -> dict:
@@ -87,3 +88,34 @@ def test_sweep_creates_output_directory_and_files(tmp_path: Path) -> None:
 
     assert (output_dir / "sweep_metrics.csv").exists()
     assert (output_dir / "sweep_batch_metrics.csv").exists()
+
+
+def test_real_preprocessing_fits_imputation_and_categories_on_warmup() -> None:
+    features = pd.DataFrame(
+        {
+            "month": [0, 0, 1, 1],
+            "numeric": [1.0, None, 100.0, None],
+            "category": ["known", "known", "future", None],
+        }
+    )
+
+    encoded = ExperimentPipeline._preprocess_real_features(
+        features,
+        time_column="month",
+        batch_size=2,
+        warmup_batches=1,
+    )
+
+    assert "month" not in encoded.columns
+    assert encoded.loc[1, "numeric"] == 1.0
+    assert "category_future" not in encoded.columns
+    assert encoded.loc[2, "category___unknown__"] == 1.0
+
+    numeric_only = ExperimentPipeline._preprocess_real_features(
+        features,
+        time_column="month",
+        batch_size=2,
+        warmup_batches=1,
+        include_categorical=False,
+    )
+    assert all(not column.startswith("category_") for column in numeric_only.columns)

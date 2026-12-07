@@ -1,13 +1,21 @@
-"""Data loading and synthetic stream generation.
+"""Загрузка данных и генерация синтетического потока.
 
-Supports two sources:
-1. Real IEEE-CIS Fraud Detection via ``kagglehub.competition_download('ieee-fraud-detection')``
-   (or a local CSV path). Rows are sorted by the time axis (``TransactionDT``) and never shuffled.
-2. A synthetic stream generator with injected concept drift. Ground-truth drift points are stored
-   for evaluating the drift detector (detection delay, false alarm count).
+Поддерживаются следующие источники:
+1. IEEE-CIS Fraud Detection через
+   ``kagglehub.competition_download('ieee-fraud-detection')`` или локальный CSV.
+   Строки сортируются по оси времени ``TransactionDT`` без перемешивания.
+2. Синтетический поток с внедрённым concept drift. Истинные точки дрейфа
+   сохраняются для оценки детектора.
+3. Bank Account Fraud (Kaggle
+   ``sgpjesus/bank-account-fraud-dataset-neurips-2022``) с хронологическим
+   порядком ``month`` и target ``fraud_bool``.
+4. Credit Card Fraud (MLG-ULB), Kaggle dataset
+   ``mlg-ulb/creditcardfraud``.
+5. Credit Card Fraud Detection Dataset 2023, Kaggle dataset
+   ``nelgiriyewithana/credit-card-fraud-detection-dataset-2023``.
 
-All preprocessing decisions (scaling, encoding, thresholds) are deferred to the simulator/model
-stage and are fit on past data only — this module only returns chronological (X, y).
+Все решения preprocessing (масштабирование, кодирование, thresholds) принимаются
+только на прошлых данных; этот модуль возвращает хронологические ``(X, y)``.
 """
 
 from __future__ import annotations
@@ -25,19 +33,19 @@ Interpolation = Literal["linear", "sigmoid"]
 
 @dataclass
 class SyntheticStreamConfig:
-    """Configuration for the synthetic stream generator.
+    """Конфигурация генератора синтетического потока.
 
     Attributes:
-        n_samples: total number of samples in the stream.
-        n_features: total number of features.
-        informative_features: number of features carrying signal (<= n_features).
-        fraud_rate: target share of positive (fraud) class, 0.001-0.02.
+        n_samples: общее число samples в потоке.
+        n_features: общее число features.
+        informative_features: число информативных features (<= n_features).
+        fraud_rate: целевая доля fraud-класса, 0.001-0.02.
         drift_type: "none" | "sudden" | "gradual".
-        t0: drift start position (sample index). Ground truth for detector eval.
-        width: interpolation window for gradual drift (samples).
-        interpolation: "linear" | "sigmoid" (used when drift_type == "gradual").
-        seed: RNG seed.
-        target_column: name of the returned target Series.
+        t0: начало drift (индекс sample), ground truth для оценки detector.
+        width: окно интерполяции gradual drift в samples.
+        interpolation: "linear" | "sigmoid" для gradual drift.
+        seed: seed генератора случайных чисел.
+        target_column: имя возвращаемого target Series.
     """
 
     n_samples: int = 100_000
@@ -57,24 +65,23 @@ def _sigmoid(z: np.ndarray) -> np.ndarray:
 
 
 class SyntheticStreamGenerator:
-    """Generate a chronological stream with injected concept drift.
+    """Генерирует хронологический поток с внедрённым concept drift.
 
-    Two class-conditional concepts are defined over the informative features:
+    Два class-conditional concepts задаются на informative features:
 
-    * Concept 0 (pre-drift): fraud probability rises with the first half of the
+    * Concept 0 (pre-drift): fraud probability растёт с первой половиной
       informative features.
-    * Concept 1 (post-drift): the relationship flips — the first half becomes
-      negatively associated with fraud and the second half positively associated.
+    * Concept 1 (post-drift): связь меняется — первая половина становится
+      отрицательно связанной с fraud, вторая — положительно.
 
-    A model trained on concept 0 therefore learns a decision boundary that is
-    invalid after the drift, which is exactly what the adaptation experiments
-    are designed to measure.
+    Модель, обученная на concept 0, получает decision boundary, которая
+    становится неверной после drift; это измеряют adaptation experiments.
 
-    ``drift_points`` (the ground truth) is populated with the drift start index
-    ``t0`` and is used by the detector evaluation (detection delay, false alarms).
+    ``drift_points`` (ground truth) содержит индекс начала drift ``t0`` и
+    используется для оценки detector (detection delay, false alarms).
 
-    The fraud rate is calibrated on concept 0 via a bias term (bisection on the
-    sigmoid mean) so the realised share of fraud is close to ``fraud_rate``.
+    Fraud rate калибруется на concept 0 через bias term, чтобы наблюдаемая
+    доля fraud была близка к ``fraud_rate``.
     """
 
     def __init__(self, cfg: SyntheticStreamConfig) -> None:
@@ -89,35 +96,35 @@ class SyntheticStreamGenerator:
         self.drift_points: list[int] = []
 
     def generate(self) -> tuple[pd.DataFrame, pd.Series, list[int]]:
-        """Generate (X, y, drift_points) in chronological order.
+        """Генерирует (X, y, drift_points) в хронологическом порядке.
 
         Returns:
-            X: feature DataFrame (n_samples, n_features), columns f0..f{n-1}.
-            y: target Series (n_samples,), 1 = fraud.
-            drift_points: list of sample indices where drift starts.
+            X: feature DataFrame (n_samples, n_features), колонки f0..f{n-1}.
+            y: target Series (n_samples,), 1 означает fraud.
+            drift_points: индексы samples, с которых начинается drift.
         """
         cfg = self.cfg
         rng = self.rng
         n = cfg.n_samples
 
-        # Features: i.i.d. standard normal, chronological by construction.
+        # Признаки: независимые стандартно-нормальные значения; порядок задан генерацией.
         X = rng.standard_normal((n, cfg.n_features))
         X_inf = X[:, : cfg.informative_features]
 
         # --- class-conditional concepts -------------------------------------
         half = max(1, cfg.informative_features // 2)
         w0 = np.zeros(cfg.informative_features)
-        w0[:half] = 1.5  # concept 0: first half informative -> fraud
+        w0[:half] = 1.5  # concept 0: первая половина информативна для fraud
 
         w1 = np.zeros(cfg.informative_features)
-        w1[half:] = 1.5  # concept 1: second half informative -> fraud
-        w1[:half] = -1.0  # concept 1: first half now anti-predictive (boundary flips)
+        w1[half:] = 1.5  # concept 1: вторая половина информативна для fraud
+        w1[:half] = -1.0  # concept 1: первая половина стала антипредиктивной
 
         noise_scale = 0.5
         s0 = X_inf @ w0 + rng.normal(0.0, noise_scale, n)
         s1 = X_inf @ w1 + rng.normal(0.0, noise_scale, n)
 
-        # --- calibrate bias so realised fraud rate ~= target (concept 0) ----
+        # --- калибровка bias для целевой fraud rate на concept 0 -------------
         lo, hi = -30.0, 30.0
         for _ in range(80):
             mid = 0.5 * (lo + hi)
@@ -127,7 +134,7 @@ class SyntheticStreamGenerator:
                 hi = mid
         bias = 0.5 * (lo + hi)
 
-        # --- drift interpolation weight alpha(t) ----------------------------
+        # --- вес интерполяции drift alpha(t) --------------------------------
         idx = np.arange(n)
         alpha = np.zeros(n)
         if cfg.drift_type == "sudden":
@@ -137,7 +144,7 @@ class SyntheticStreamGenerator:
             end = min(cfg.t0 + cfg.width, n)
             if cfg.interpolation == "linear":
                 ramp = np.clip((idx - cfg.t0) / cfg.width, 0.0, 1.0)
-            else:  # sigmoid
+            else:  # sigmoid-интерполяция
                 ramp = np.clip(
                     1.0 / (1.0 + np.exp(-6.0 * ((idx - cfg.t0) / max(cfg.width, 1)) - 3.0)),
                     0.0,
@@ -149,7 +156,7 @@ class SyntheticStreamGenerator:
         else:
             self.drift_points = []
 
-        # --- labels ---------------------------------------------------------
+        # --- labels ----------------------------------------------------------
         s = (1.0 - alpha) * s0 + alpha * s1
         p = _sigmoid(s + bias)
         y = (rng.random(n) < p).astype(np.int64)
@@ -161,10 +168,10 @@ class SyntheticStreamGenerator:
 
 
 def _kagglehub_ieee_path() -> Path | None:
-    """Return the path to train_transaction.csv via kagglehub, or None.
+    """Возвращает путь к train_transaction.csv через kagglehub или None.
 
-    Requires Kaggle API credentials (KAGGLE_USERNAME / KAGGLE_KEY or
-    ~/.kaggle/kaggle.json). Returns None if kagglehub is unavailable or
+    Требуются Kaggle API credentials (KAGGLE_USERNAME / KAGGLE_KEY или
+    ~/.kaggle/kaggle.json). Возвращает None, если kagglehub недоступен или
     authentication fails.
     """
     try:
@@ -180,7 +187,7 @@ def _kagglehub_ieee_path() -> Path | None:
 
 
 def _drop_identifier_columns(df: pd.DataFrame) -> list[str]:
-    """Return identifier-like columns that carry no predictive signal."""
+    """Возвращает identifier-подобные колонки без predictive signal."""
     drop = []
     for c in df.columns:
         cl = c.lower()
@@ -194,26 +201,33 @@ def load_real_dataset(
     source: str = "ieee-cis",
     time_column: str = "TransactionDT",
     target_column: str = "isFraud",
+    include_categorical: bool = True,
+    feature_columns: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.Series]:
-    """Load a real chronological fraud dataset.
+    """Загружает реальный хронологический fraud dataset.
 
-    For ``source="ieee-cis"`` this prefers
-    ``kagglehub.competition_download('ieee-fraud-detection')`` and falls back to
-    ``path`` if provided. For ``source="creditcard"``, ``path`` is required.
-    The frame is sorted by ``time_column`` ascending and never shuffled.
-    Identifier columns are dropped; all remaining columns are returned as ``X``
-    (preprocessing is performed later, on past data only).
+    Для ``source="ieee-cis"`` сначала используется
+    ``kagglehub.competition_download('ieee-fraud-detection')``, затем ``path``.
+    Для ``source="creditcard"`` и других локальных источников нужен ``path``.
+    Frame сортируется по ``time_column`` по возрастанию и не перемешивается.
+    Identifier columns удаляются; остальные возвращаются как ``X``.
 
     Args:
-        path: local CSV path (fallback when kagglehub is unavailable).
-        source: dataset name: "ieee-cis" or "creditcard".
-        time_column: chronological time axis column.
-        target_column: target column name.
+        path: путь к локальному CSV.
+        source: имя dataset: "ieee-cis", "creditcard", "creditcard_2023"
+            или "bank_account_fraud".
+        time_column: колонка хронологической оси времени.
+        target_column: имя target-колонки.
 
     Returns:
-        (X, y) with X sorted by time and y the target.
+        (X, y), где X отсортирован по времени, а y содержит target.
     """
-    if source not in {"ieee-cis", "creditcard"}:
+    if source not in {
+        "ieee-cis",
+        "creditcard",
+        "creditcard_2023",
+        "bank_account_fraud",
+    }:
         raise ValueError(f"Unsupported real dataset source: {source!r}")
 
     csv_path: Path | None = None
@@ -229,19 +243,53 @@ def load_real_dataset(
                 "train_transaction.csv, or configure Kaggle credentials so "
                 "kagglehub.competition_download('ieee-fraud-detection') works."
             )
-    else:
+    elif source in {"creditcard", "creditcard_2023", "bank_account_fraud"}:
         raise RuntimeError(
-            "Credit Card Fraud data requires `dataset.path` to a local CSV file."
+            f"{source} data requires `dataset.path` to a local CSV file."
         )
 
-    df = pd.read_csv(csv_path)
+    if source == "ieee-cis" and not include_categorical:
+        # Numeric-only запуски IEEE-CIS не материализуют string-heavy columns.
+        # Categorical columns известны из публичной train schema.
+        header = pd.read_csv(csv_path, nrows=0).columns.tolist()
+        categorical_columns = {
+            "ProductCD",
+            "card4",
+            "card6",
+            "P_emaildomain",
+            "R_emaildomain",
+            *{f"M{i}" for i in range(1, 10)},
+        }
+        if feature_columns is not None:
+            requested = set(feature_columns) | {time_column, target_column}
+            missing = requested.difference(header)
+            if missing:
+                raise ValueError(f"Requested feature columns not in dataset: {sorted(missing)}")
+            usecols = [column for column in header if column in requested]
+        else:
+            usecols = [column for column in header if column not in categorical_columns]
+        dtype = {
+            column: "float32"
+            for column in usecols
+            if column not in {time_column, target_column}
+        }
+        dtype[time_column] = "int64"
+        dtype[target_column] = "int8"
+        df = pd.read_csv(
+            csv_path,
+            usecols=usecols,
+            dtype=dtype,
+            low_memory=True,
+        )
+    else:
+        df = pd.read_csv(csv_path)
 
     if time_column not in df.columns:
         raise ValueError(f"time_column {time_column!r} not in dataset columns: {list(df.columns)}")
     if target_column not in df.columns:
         raise ValueError(f"target_column {target_column!r} not in dataset columns: {list(df.columns)}")
 
-    # Chronological order only, no shuffling.
+    # Только хронологический порядок, без перемешивания.
     df = df.sort_values(time_column, kind="mergesort").reset_index(drop=True)
 
     drop_cols = _drop_identifier_columns(df)
@@ -251,6 +299,6 @@ def load_real_dataset(
 
 
 def fraud_rate(y: pd.Series | np.ndarray) -> float:
-    """Share of positive (fraud) samples."""
+    """Возвращает долю положительных (fraud) samples."""
     y = np.asarray(y)
     return float(y.mean()) if y.size else 0.0

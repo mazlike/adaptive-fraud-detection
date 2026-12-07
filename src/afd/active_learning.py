@@ -1,11 +1,11 @@
-"""Active learning loop with labeling budget and three selection strategies.
+"""Цикл active learning с labeling budget и тремя стратегиями.
 
 Strategies:
-- random: uniform sampling among batch samples.
-- uncertainty: least confidence / margin around p=0.5 / entropy of model predictions.
-- rare_aware: share of budget reserved for top-p(fraud) samples (exploitation of
-  the rare class) plus the remaining share for uncertainty sampling (exploration).
-  Parameters `fraud_score_share` and `exploration_share` are configurable.
+- random: равномерная выборка samples batch.
+- uncertainty: least confidence / margin около p=0.5 / entropy predictions.
+- rare_aware: доля budget для top-p(fraud) samples и оставшаяся доля для
+  uncertainty sampling. Parameters `fraud_score_share` и `exploration_share`
+  задаются конфигурацией.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import numpy as np
 
 @dataclass
 class LabelingDecision:
-    """Which samples of a batch are sent for labeling."""
+    """Samples batch, отправленные на labeling."""
 
     batch_index: int
     labeled_indices: np.ndarray  # positions within the batch
@@ -27,7 +27,7 @@ class LabelingDecision:
 
 
 class LabelingBudget:
-    """Tracks labeling budget consumption (per-batch fraction + optional total cap)."""
+    """Учитывает labeling budget для batch и optional total cap."""
 
     def __init__(
         self, budget_fraction: float, total_budget: int | None = None
@@ -37,10 +37,10 @@ class LabelingBudget:
         self.spent = 0
 
     def allowance(self, n_in_batch: int) -> int:
-        """Max labels we may acquire this batch without exceeding the total cap.
+        """Максимум labels для batch без превышения total cap.
 
-        The per-batch allowance is ``budget_fraction * n_in_batch``, rounded down,
-        further bounded by the remaining total budget (if set).
+        Batch allowance равен ``budget_fraction * n_in_batch`` с округлением вниз
+        и ограничивается оставшимся total budget.
         """
         per_batch = int(self.budget_fraction * n_in_batch)
         if self.total_budget is not None:
@@ -64,11 +64,11 @@ def select_samples(
     ] = "margin",
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
-    """Select indices of samples to label within one batch.
+    """Выбирает индексы samples для labeling внутри одного batch.
 
-    ``scores`` is treated as the model's fraud score. For this prototype it is
-    expected to be P(fraud). ``probabilities`` is accepted for compatibility and
-    defaults to ``scores`` when empty.
+    ``scores`` трактуется как fraud score модели и ожидается как P(fraud).
+    ``probabilities`` сохранён для совместимости и при пустом значении заменяется
+    на ``scores``.
     """
     s = np.asarray(scores, dtype=float).reshape(-1)
     p = np.asarray(probabilities, dtype=float).reshape(-1)
@@ -118,7 +118,7 @@ def select_samples(
             explore_pool = [i for i in np.argsort(-uncertainty, kind="mergesort") if int(i) not in selected_set]
             selected.extend([int(i) for i in explore_pool[:n_explore]])
 
-        # Fill if duplicates/overlap reduced size.
+        # Заполняет выборку, если дубликаты или пересечение уменьшили размер.
         if len(selected) < n:
             ranked_pool = np.argsort(-p_clipped, kind="mergesort")
             for i in ranked_pool:

@@ -1,4 +1,4 @@
-"""Stage 1 tests: data loading + synthetic drift generator.
+"""Тесты Stage 1: загрузка данных и synthetic drift generator.
 
 Covers:
 - synthetic generator output shapes / dtypes
@@ -45,7 +45,7 @@ def test_generator_shapes_and_dtypes() -> None:
 
 
 def test_fraud_rate_close_to_target_pre_drift() -> None:
-    # Bias is calibrated on concept 0, so the pre-drift realised rate should match target.
+    # Bias калибруется на concept 0, поэтому pre-drift rate близка к target.
     cfg = _make_cfg(fraud_rate=0.01, n_samples=20_000, t0=10_000)
     _, y, dp = SyntheticStreamGenerator(cfg).generate()
     pre = y[y.index < dp[0]]
@@ -67,7 +67,7 @@ def test_gradual_drift_at_declared_position() -> None:
 def test_chronological_order_preserved() -> None:
     cfg = _make_cfg()
     X, _, _ = SyntheticStreamGenerator(cfg).generate()
-    # Index is a plain RangeIndex in generation order; values increase left to right.
+    # Index — обычный RangeIndex в порядке генерации; значения растут слева направо.
     assert list(X.index) == list(range(cfg.n_samples))
 
 
@@ -78,11 +78,11 @@ def test_sudden_vs_gradual_change_post_drift_distribution() -> None:
     Xg, yg, _ = SyntheticStreamGenerator(cfg_grad).generate()
 
     pre_s = ys[ys.index < 1000].mean()
-    # Sudden: fully post-drift right after t0.
+    # Sudden: полностью post-drift сразу после t0.
     post_s = ys[ys.index >= 1000].mean()
     assert abs(post_s - pre_s) > 1e-4
 
-    # Gradual: only fully concept-1 after the interpolation window ends.
+    # Gradual: полностью concept-1 только после окончания interpolation window.
     post_g = yg[yg.index >= 1000 + 400].mean()
     pre_g = yg[yg.index < 1000].mean()
     assert abs(post_g - pre_g) > 1e-4
@@ -98,7 +98,7 @@ def test_deterministic_given_seed() -> None:
 
 
 def test_no_shuffling_in_generator() -> None:
-    """Generation order must equal row order (test-then-train relies on this)."""
+    """Порядок генерации должен совпадать с порядком строк."""
     cfg = _make_cfg(n_samples=500, t0=250)
     X, _, _ = SyntheticStreamGenerator(cfg).generate()
     first_vals = X.iloc[0].to_numpy()

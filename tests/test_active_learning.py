@@ -1,4 +1,4 @@
-"""Stage 4 tests: active learning strategies and budget behavior."""
+"""Тесты Stage 4: active learning strategies и budget behavior."""
 
 from __future__ import annotations
 
@@ -74,9 +74,9 @@ def test_rare_aware_combines_exploitation_and_exploration() -> None:
         exploration_share=0.5,
         uncertainty_measure="margin",
     )
-    # Exploitation should include top fraud scores.
+    # Exploitation должна включать samples с максимальным fraud score.
     assert 0 in idx and 1 in idx
-    # Exploration should include near-boundary points.
+    # Exploration должна включать точки около decision boundary.
     assert 3 in idx or 4 in idx
 
 

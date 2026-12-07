@@ -1,9 +1,9 @@
-"""Drift detection with ADWIN (river) and drift-triggered retraining.
+"""Drift detection с ADWIN (river) и retraining по сигналу drift.
 
-- ADWIN is fed a per-sample signal: model error (0/1) or model score.
-- On alarm: retrain on the most recent `retrain_window` samples.
-- Documented parameters: retrain window size, warm-up batches before arming,
-  cooldown batches after an alarm (suppresses immediate re-alarms).
+- ADWIN получает per-sample signal: model error (0/1) или model score.
+- При alarm модель переобучается на последних `retrain_window` samples.
+- Параметры: retrain window, warm-up batches до активации и cooldown batches
+  после alarm.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from river.drift import ADWIN
 
 @dataclass
 class Alarm:
-    """A drift alarm raised by the detector."""
+    """Alarm drift, выданный detector."""
 
     batch_index: int
     sample_index: int
@@ -24,10 +24,10 @@ class Alarm:
 
 
 class ADWINDetector:
-    """Thin wrapper around river.drift.ADWIN.
+    """Тонкий wrapper над river.drift.ADWIN.
 
-    Feeds per-sample error or score; raises an alarm when ADWIN detects a
-    change in the signal mean.
+    Получает per-sample error или score и выдаёт alarm при изменении среднего
+    значения signal.
     """
 
     def __init__(
@@ -47,13 +47,13 @@ class ADWINDetector:
         self._last_alarm_batch: int | None = None
 
     def arm(self) -> None:
-        """Enable alarms after the detector warm-up period."""
+        """Разрешает alarms после warm-up detector."""
         self.armed = True
 
     def update(
         self, value: float, batch_index: int, sample_index: int
     ) -> bool:
-        """Feed one sample; return True if an alarm is raised."""
+        """Передаёт один sample и возвращает True при alarm."""
         if self.input_signal == "error" and value not in (0.0, 1.0):
             raise ValueError("error signal values must be exactly 0.0 or 1.0")
         self._adwin.update(float(value))
@@ -73,7 +73,7 @@ class ADWINDetector:
 
 
 class DriftRetrainer:
-    """Orchestrates drift-triggered retraining with warm-up and cooldown."""
+    """Управляет drift-triggered retraining с warm-up и cooldown."""
 
     def __init__(
         self,
@@ -90,7 +90,7 @@ class DriftRetrainer:
         self.retrain_batches: list[int] = []
 
     def should_retrain(self, batch_index: int) -> bool:
-        """True if a retrain should happen now (alarm outside cooldown, past warm-up)."""
+        """True, если retrain разрешён после warm-up и вне cooldown."""
         if batch_index < self.warmup_batches:
             return False
         self.detector.arm()
