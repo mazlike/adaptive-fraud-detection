@@ -1,4 +1,4 @@
-"""Stage 2 tests: stream simulator invariants.
+"""Тесты Stage 2: инварианты stream simulator.
 
 Covers:
 - prequential ordering: predictions made before model update on each batch
@@ -17,6 +17,7 @@ import pytest
 
 from afd.baseline import BaselineModel
 from afd.data import SyntheticStreamConfig, SyntheticStreamGenerator
+from afd.metrics import f1_at_threshold
 from afd.simulator import StreamSimulator
 
 
@@ -35,14 +36,14 @@ def _make_stream(n_samples: int = 4000, seed: int = 1):
 
 
 def _selector(probabilities: np.ndarray, n_to_select: int, context: dict) -> np.ndarray:
-    """Uncertainty selector: pick samples closest to p=0.5."""
+    """Uncertainty selector выбирает samples ближе всего к p=0.5."""
     n = min(n_to_select, probabilities.shape[0])
     uncertainty = np.abs(probabilities - 0.5)
     return np.argsort(uncertainty, kind="mergesort")[:n]
 
 
 class _TrackingModel:
-    """Wrapper that records every fit/partial_fit call to detect leakage."""
+    """Wrapper, записывающий fit/partial_fit для обнаружения leakage."""
 
     def __init__(self) -> None:
         self.model = BaselineModel(model_type="logistic", class_weight="none")
@@ -56,7 +57,7 @@ class _TrackingModel:
         self.fitted = True
 
     def partial_fit(self, X, y, sample_weight=None):
-        # Simulate adaptation: refit on provided window only.
+        # Имитирует adaptation: refit только на переданном window.
         self.fit(X, y, sample_weight=sample_weight)
 
     def predict_proba(self, X):
@@ -64,7 +65,7 @@ class _TrackingModel:
 
 
 def test_prequential_ordering_predict_before_update() -> None:
-    """The model must not see batch labels before predicting on that batch."""
+    """Модель не должна видеть batch labels до prediction этого batch."""
     X, y, _ = _make_stream()
     model = _TrackingModel()
     sim = StreamSimulator(
@@ -78,10 +79,10 @@ def test_prequential_ordering_predict_before_update() -> None:
     )
     sim.run(X, y)
 
-    # After warmup, each batch must produce exactly one predict (recorded via fit call order).
-    # The first fit call happens during warmup (batch 0-1). Subsequent fits occur only after
-    # predictions for that batch. We check that the number of post-warmup partial_fit calls
-    # equals the number of post-warmup batches that acquired labels.
+    # После warm-up каждый batch должен дать один predict (порядок виден по fit calls).
+    # Первый fit происходит во время warm-up (batches 0-1). Следующие fit происходят
+    # только после predictions этого batch; проверяем число post-warmup partial_fit calls.
+    # Равно числу post-warmup batches, в которых были acquired labels.
     post_warmup_batches = sim.warmup_batches
     post_warmup_results = sim.results[post_warmup_batches:]
     fit_calls_after_warmup = len(model.fit_calls) - post_warmup_batches  # warmup calls
@@ -91,7 +92,7 @@ def test_prequential_ordering_predict_before_update() -> None:
 
 
 def test_budget_never_exceeded_per_batch() -> None:
-    """labels_acquired per batch <= budget_fraction * batch_size."""
+    """labels_acquired на batch <= budget_fraction * batch_size."""
     X, y, _ = _make_stream()
     model = BaselineModel(model_type="logistic", class_weight="none")
     sim = StreamSimulator(
@@ -113,7 +114,7 @@ def test_budget_never_exceeded_per_batch() -> None:
 
 
 def test_total_budget_cap_respected() -> None:
-    """labels_cumulative never exceeds total_budget when set."""
+    """labels_cumulative не превышает заданный total_budget."""
     X, y, _ = _make_stream(n_samples=8000)
     model = BaselineModel(model_type="logistic", class_weight="none")
     sim = StreamSimulator(
@@ -130,12 +131,12 @@ def test_total_budget_cap_respected() -> None:
     assert sim.labels_spent_total <= 100, sim.labels_spent_total
     cumulative = [r.labels_cumulative for r in sim.results]
     assert all(c <= 100 for c in cumulative)
-    # cumulative must be non-decreasing
+    # Cumulative value должна быть неубывающей.
     assert all(cumulative[i] <= cumulative[i + 1] for i in range(len(cumulative) - 1))
 
 
 def test_duplicate_selected_indices_do_not_spend_duplicate_labels() -> None:
-    """A selector bug must not make one sample consume the budget twice."""
+    """Ошибка selector не должна списывать budget дважды за один sample."""
     X, y, _ = _make_stream(n_samples=2000)
     model = BaselineModel(model_type="logistic", class_weight="none")
 
@@ -154,7 +155,7 @@ def test_duplicate_selected_indices_do_not_spend_duplicate_labels() -> None:
 
 
 def test_no_leakage_model_updated_only_on_acquired_labels() -> None:
-    """partial_fit receives only samples whose labels were acquired."""
+    """partial_fit получает только samples с acquired labels."""
     X, y, _ = _make_stream()
     model = _TrackingModel()
     sim = StreamSimulator(
@@ -167,15 +168,15 @@ def test_no_leakage_model_updated_only_on_acquired_labels() -> None:
         seed=7,
     )
     sim.run(X, y)
-    # budget_fraction=0 -> no labels acquired after warmup -> no partial_fit calls post-warmup
+    # budget_fraction=0 -> после warm-up labels не приобретаются и partial_fit не вызывается.
     post_warmup = sim.results[sim.warmup_batches :]
     assert all(r.labels_acquired == 0 for r in post_warmup)
-    # fit_calls count == warmup_batches only
+    # Число fit_calls равно warmup_batches.
     assert len(model.fit_calls) == sim.warmup_batches
 
 
 def test_warmup_trains_on_all_labels() -> None:
-    """During warmup the model sees every label (full initial training)."""
+    """Во время warm-up модель получает каждую label (полное initial training)."""
     X, y, _ = _make_stream()
     model = BaselineModel(model_type="logistic", class_weight="none")
     sim = StreamSimulator(
@@ -195,7 +196,7 @@ def test_warmup_trains_on_all_labels() -> None:
 
 
 def test_metrics_recorded_on_all_true_labels() -> None:
-    """pr_auc/f1/recall are computed on all samples, not just labeled ones."""
+    """pr_auc/f1/recall считаются по всем samples, а не только labeled."""
     X, y, _ = _make_stream(n_samples=2000)
     model = BaselineModel(model_type="logistic", class_weight="none")
     sim = StreamSimulator(
@@ -211,13 +212,13 @@ def test_metrics_recorded_on_all_true_labels() -> None:
     for r in sim.results[sim.warmup_batches:]:
         assert r.y_true.shape[0] == r.n_samples
         assert r.y_score.shape[0] == r.n_samples
-        # pr_auc should be computable (not NaN) when both classes present
+        # pr_auc должен считаться (не NaN), если присутствуют оба класса.
         if r.n_fraud > 0 and r.n_fraud < r.n_samples:
             assert not np.isnan(r.pr_auc)
 
 
 def test_adaptation_can_be_disabled_for_static_baseline() -> None:
-    """A no-adaptation baseline must not update on post-warmup labels."""
+    """No-adaptation baseline не должен обновляться post-warmup."""
     X, y, _ = _make_stream(n_samples=2000)
     model = _TrackingModel()
     sim = StreamSimulator(
@@ -234,7 +235,7 @@ def test_adaptation_can_be_disabled_for_static_baseline() -> None:
 
 
 def test_drift_position_matches_generator() -> None:
-    """Sanity: the stream used here has drift at t0 = n_samples // 2."""
+    """Проверка: stream здесь имеет drift в t0 = n_samples // 2."""
     X, y, drift_points = _make_stream(n_samples=4000)
     assert 2000 in drift_points
     assert len(X) == 4000
@@ -289,6 +290,31 @@ def test_overall_metrics_keys() -> None:
         "n_batches_evaluated",
     ]:
         assert key in m
+
+
+def test_overall_f1_uses_validation_threshold() -> None:
+    rng = np.random.default_rng(7)
+    X = rng.normal(size=(1000, 2))
+    y = (X[:, 0] > 0).astype(np.int64)
+    threshold = 0.8
+    model = BaselineModel(model_type="logistic", class_weight="none")
+    sim = StreamSimulator(
+        model=model,
+        batch_size=250,
+        warmup_batches=1,
+        budget_fraction=0.0,
+        strategy_context={"f1_threshold": threshold},
+        seed=7,
+    )
+    sim.run(X, y)
+
+    evaluated = sim.results[sim.warmup_batches :]
+    y_true = np.concatenate([result.y_true for result in evaluated])
+    y_score = np.concatenate([result.y_score for result in evaluated])
+    expected = f1_at_threshold(y_true, y_score, threshold=threshold)
+
+    assert expected != f1_at_threshold(y_true, y_score, threshold=0.5)
+    assert sim.overall_metrics()["f1_overall"] == expected
 
 
 def test_default_active_learning_selector_is_used_when_none_is_provided() -> None:

@@ -1,8 +1,8 @@
-"""Prequential (test-then-train) stream simulator.
+"""Prequential (test-then-train) simulator потока.
 
-CRITICAL invariant: evaluation uses the TRUE labels of all samples in a batch,
-while parameter updates use only labels actually acquired under the labeling
-budget. No future information ever enters features, thresholds, or weights.
+КРИТИЧЕСКИЙ invariant: evaluation использует TRUE labels всех samples batch,
+а обновление parameters — только labels, acquired в рамках labeling budget.
+Future information не попадает в features, thresholds или weights.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from afd.metrics import f1_at_threshold, pr_auc, recall_at_budget
 
 @dataclass
 class BatchResult:
-    """Metrics recorded for one mini-batch."""
+    """Метрики, записанные для одного mini-batch."""
 
     batch_index: int
     n_samples: int
@@ -35,6 +35,30 @@ class BatchResult:
     recall: float = float("nan")
 
 
+@dataclass(frozen=True)
+class BatchContext:
+    """Read-only inputs и predictions одного batch потока."""
+
+    batch_index: int
+    start: int
+    X: object
+    y: np.ndarray
+    y_score: np.ndarray
+    labeled_mask: np.ndarray
+    labels_acquired: int
+
+
+@dataclass
+class StreamState:
+    """Mutable lifecycle state, общий для batch phases."""
+
+    labels_spent_total: int = 0
+    warmup_labels_total: int = 0
+    results: list[BatchResult] = field(default_factory=list)
+    drift_alarms: list = field(default_factory=list)
+    retrain_batches: list[int] = field(default_factory=list)
+
+
 LabelSelector = Callable[
     [np.ndarray, int, dict],
     np.ndarray,
@@ -42,7 +66,7 @@ LabelSelector = Callable[
 
 
 class StreamSimulator:
-    """Process a stream in mini-batches: predict -> record metrics -> update.
+    """Обрабатывает поток mini-batches: predict -> metrics -> update.
 
     Parameters
     ----------
@@ -101,7 +125,7 @@ class StreamSimulator:
         self._budget = None
 
     # ------------------------------------------------------------------ #
-    # budget accounting
+    # Учёт labeling budget
     # ------------------------------------------------------------------ #
     def _ensure_budget(self) -> LabelingBudget:
         if self._budget is None:
@@ -109,7 +133,7 @@ class StreamSimulator:
         return self._budget
 
     def labels_allowed(self, n_in_batch: int) -> int:
-        """Max labels we may acquire this batch without exceeding the total cap."""
+        """Максимум labels для batch без превышения total cap."""
         return self._ensure_budget().allowance(n_in_batch)
 
     def _default_select_labels(
@@ -118,7 +142,7 @@ class StreamSimulator:
         n_to_select: int,
         context: dict,
     ) -> np.ndarray:
-        """Default active-learning selector driven by ``strategy_context``."""
+        """Default active-learning selector из ``strategy_context``."""
         strategy = context.get("strategy", "uncertainty")
         rare = context.get("rare_aware", {})
         fraud_score_share = float(rare.get("fraud_score_share", context.get("fraud_score_share", 0.5)))
@@ -136,10 +160,10 @@ class StreamSimulator:
         )
 
     # ------------------------------------------------------------------ #
-    # main loop
+    # Основной цикл
     # ------------------------------------------------------------------ #
     def run(self, X: pd.DataFrame, y: pd.Series) -> list[BatchResult]:
-        """Run prequential evaluation over the whole stream.
+        """Выполняет prequential evaluation всего потока.
 
         For each batch after warmup:
           1. predict P(fraud) for all samples,
@@ -152,12 +176,13 @@ class StreamSimulator:
         n = y_arr.shape[0]
         n_batches = int(np.ceil(n / self.batch_size))
 
-        self.results = []
-        self.labels_spent_total = 0
-        self.warmup_labels_total = 0
+        state = StreamState()
+        self.results = state.results
+        self.labels_spent_total = state.labels_spent_total
+        self.warmup_labels_total = state.warmup_labels_total
         self._budget = None
-        self.drift_alarms = []
-        self.retrain_batches = []
+        self.drift_alarms = state.drift_alarms
+        self.retrain_batches = state.retrain_batches
 
         warmup_X_parts: list[np.ndarray] = []
         warmup_y_parts: list[np.ndarray] = []
@@ -170,117 +195,39 @@ class StreamSimulator:
             Xb = X_arr.iloc[start:end] if isinstance(X_arr, pd.DataFrame) else X_arr[start:end]
             yb = y_arr[start:end]
 
-            # ---- 1. predict -------------------------------------------
             if bi < self.warmup_batches:
-                # Warmup: train first (all labels), then evaluate on same batch.
-                warmup_X_parts.append(Xb if isinstance(Xb, np.ndarray) else Xb.to_numpy(dtype=float))
-                warmup_y_parts.append(yb)
-                self.model.fit(
-                    np.concatenate(warmup_X_parts),
-                    np.concatenate(warmup_y_parts),
+                context = self._process_warmup_batch(
+                    bi, start, Xb, yb, warmup_X_parts, warmup_y_parts, state
                 )
-                y_score = self.model.predict_proba(Xb)
-                labeled_mask = np.ones(yb.shape[0], dtype=bool)
-                labels_acquired = int(yb.shape[0])
-                self.warmup_labels_total += labels_acquired
             else:
-                # Test-then-train: predict BEFORE any update on this batch.
-                y_score = self.model.predict_proba(Xb)
-
-                # ---- 2. evaluate on TRUE labels of ALL samples -------
-                labeled_mask = np.zeros(yb.shape[0], dtype=bool)
-                labels_acquired = 0
-
-                # ---- 3. select labels within budget -------------------
-                n_allowed = self.labels_allowed(yb.shape[0])
-                idx = np.array([], dtype=int)
-                if n_allowed > 0:
-                    ctx = dict(self.strategy_context)
-                    selector = self.select_labels or self._default_select_labels
-                    idx = selector(y_score, n_allowed, ctx)
-                    idx = np.asarray(idx, dtype=int)
-                    idx = idx[(idx >= 0) & (idx < yb.shape[0])]
-                    idx = np.unique(idx)
-                    labels_acquired = int(idx.size)
-                    labeled_mask[idx] = True
-                    self.labels_spent_total += labels_acquired
-                    self._ensure_budget().spend(labels_acquired)
-
-                # ---- 4. update detector ---------------------------------
-                alarm = False
-                if self.drift_retrainer is not None:
-                    detector = self.drift_retrainer.detector
-                    if bi >= self.drift_retrainer.warmup_batches:
-                        detector.arm()
-                    if detector.input_signal == "score":
-                        for offset, score in enumerate(y_score):
-                            alarm = detector.update(
-                                float(score), bi, start + offset
-                            ) or alarm
-                    else:
-                        for offset in idx:
-                            error = float(int((y_score[offset] >= 0.5) != yb[offset]))
-                            alarm = detector.update(
-                                error, bi, start + int(offset)
-                            ) or alarm
-                    self.drift_alarms = list(detector.alarms)
-
-                retrain = (
-                    self.drift_retrainer is not None
-                    and self.drift_retrainer.should_retrain(bi)
-                )
-                self.retrain_batches = (
-                    list(self.drift_retrainer.retrain_batches)
-                    if self.drift_retrainer is not None
-                    else []
+                context = self._process_evaluation_batch(
+                    bi, start, Xb, yb, state, labeled_X_parts, labeled_y_parts
                 )
 
-                # ---- 5. update model on labeled samples only -------
-                if labels_acquired > 0:
-                    Xl = (
-                        Xb.iloc[idx] if isinstance(Xb, pd.DataFrame) else Xb[idx]
-                    )
-                    yl = yb[idx]
-                    Xl_arr = Xl.to_numpy(dtype=float) if isinstance(Xl, pd.DataFrame) else np.asarray(Xl)
-                    labeled_X_parts.append(Xl_arr)
-                    labeled_y_parts.append(yl)
-                    if self.adaptation_enabled:
-                        if retrain:
-                            X_recent = np.concatenate(labeled_X_parts)
-                            y_recent = np.concatenate(labeled_y_parts)
-                            X_recent = X_recent[-self.drift_retrainer.retrain_window :]
-                            y_recent = y_recent[-self.drift_retrainer.retrain_window :]
-                            self.model.partial_fit(X_recent, y_recent)
-                        elif hasattr(self.model, "partial_fit"):
-                            self.model.partial_fit(Xl, yl)
-                        else:
-                            self.model.fit(Xl, yl)
-
-            # ---- record metrics --------------------------------------
             if bi < self.warmup_batches:
-                # Warm-up labels initialize the model but are never evaluation data.
+                # Warm-up labels инициализируют model, но не входят в evaluation.
                 pr = float("nan")
                 f1 = float("nan")
                 rec = float("nan")
             else:
-                pr = pr_auc(yb, y_score)
+                pr = pr_auc(context.y, context.y_score)
                 f1 = f1_at_threshold(
-                    yb,
-                    y_score,
+                    context.y,
+                    context.y_score,
                     threshold=self.strategy_context.get("f1_threshold", 0.5),
                 )
-                rec = recall_at_budget(yb, y_score, labeled_mask)
+                rec = recall_at_budget(context.y, context.y_score, context.labeled_mask)
 
             self.results.append(
                 BatchResult(
                     batch_index=bi,
-                    n_samples=int(yb.shape[0]),
-                    n_fraud=int((yb == 1).sum()),
-                    labels_acquired=labels_acquired,
-                    labels_cumulative=int(self.labels_spent_total),
-                    y_true=yb,
-                    y_score=y_score,
-                    labeled_mask=labeled_mask,
+                    n_samples=int(context.y.shape[0]),
+                    n_fraud=int((context.y == 1).sum()),
+                    labels_acquired=context.labels_acquired,
+                    labels_cumulative=int(state.labels_spent_total),
+                    y_true=context.y,
+                    y_score=context.y_score,
+                    labeled_mask=context.labeled_mask,
                     pr_auc=pr,
                     f1=f1,
                     recall=rec,
@@ -289,11 +236,137 @@ class StreamSimulator:
 
         return self.results
 
+    def _process_warmup_batch(
+        self,
+        batch_index: int,
+        start: int,
+        Xb: object,
+        yb: np.ndarray,
+        warmup_X_parts: list[np.ndarray],
+        warmup_y_parts: list[np.ndarray],
+        state: StreamState,
+    ) -> BatchContext:
+        X_arr = Xb if isinstance(Xb, np.ndarray) else Xb.to_numpy(dtype=float)
+        warmup_X_parts.append(X_arr)
+        warmup_y_parts.append(yb)
+        self.model.fit(np.concatenate(warmup_X_parts), np.concatenate(warmup_y_parts))
+        y_score = self.model.predict_proba(Xb)
+        labeled_mask = np.ones(yb.shape[0], dtype=bool)
+        labels_acquired = int(yb.shape[0])
+        state.warmup_labels_total += labels_acquired
+        self.warmup_labels_total = state.warmup_labels_total
+        return BatchContext(
+            batch_index, start, Xb, yb, np.asarray(y_score), labeled_mask, labels_acquired
+        )
+
+    def _process_evaluation_batch(
+        self,
+        batch_index: int,
+        start: int,
+        Xb: object,
+        yb: np.ndarray,
+        state: StreamState,
+        labeled_X_parts: list[np.ndarray],
+        labeled_y_parts: list[np.ndarray],
+    ) -> BatchContext:
+        y_score = np.asarray(self.model.predict_proba(Xb))
+        labeled_mask = np.zeros(yb.shape[0], dtype=bool)
+        idx = self._acquire_labels(y_score, yb.shape[0], labeled_mask, state)
+        self._update_detector(batch_index, start, yb, y_score, idx, state)
+        retrain = self._should_retrain(batch_index, state)
+        self._update_model(
+            Xb, yb, idx, retrain, labeled_X_parts, labeled_y_parts
+        )
+        return BatchContext(
+            batch_index, start, Xb, yb, y_score, labeled_mask, int(idx.size)
+        )
+
+    def _acquire_labels(
+        self,
+        y_score: np.ndarray,
+        n_samples: int,
+        labeled_mask: np.ndarray,
+        state: StreamState,
+    ) -> np.ndarray:
+        n_allowed = self.labels_allowed(n_samples)
+        if n_allowed <= 0:
+            return np.array([], dtype=int)
+        ctx = dict(self.strategy_context)
+        selector = self.select_labels or self._default_select_labels
+        idx = np.asarray(selector(y_score, n_allowed, ctx), dtype=int)
+        idx = np.unique(idx[(idx >= 0) & (idx < n_samples)])
+        labeled_mask[idx] = True
+        state.labels_spent_total += int(idx.size)
+        self.labels_spent_total = state.labels_spent_total
+        self._ensure_budget().spend(int(idx.size))
+        return idx
+
+    def _update_detector(
+        self,
+        batch_index: int,
+        start: int,
+        yb: np.ndarray,
+        y_score: np.ndarray,
+        idx: np.ndarray,
+        state: StreamState,
+    ) -> None:
+        if self.drift_retrainer is None:
+            return
+        detector = self.drift_retrainer.detector
+        if batch_index >= self.drift_retrainer.warmup_batches:
+            detector.arm()
+        if detector.input_signal == "score":
+            values = enumerate(y_score)
+        else:
+            values = (
+                (offset, float(int((y_score[offset] >= 0.5) != yb[offset])))
+                for offset in idx
+            )
+        for offset, value in values:
+            detector.update(float(value), batch_index, start + int(offset))
+        state.drift_alarms[:] = detector.alarms
+        self.drift_alarms = state.drift_alarms
+
+    def _should_retrain(self, batch_index: int, state: StreamState) -> bool:
+        if self.drift_retrainer is None:
+            return False
+        retrain = self.drift_retrainer.should_retrain(batch_index)
+        state.retrain_batches[:] = self.drift_retrainer.retrain_batches
+        self.retrain_batches = state.retrain_batches
+        return retrain
+
+    def _update_model(
+        self,
+        Xb: object,
+        yb: np.ndarray,
+        idx: np.ndarray,
+        retrain: bool,
+        labeled_X_parts: list[np.ndarray],
+        labeled_y_parts: list[np.ndarray],
+    ) -> None:
+        if idx.size == 0:
+            return
+        Xl = Xb.iloc[idx] if isinstance(Xb, pd.DataFrame) else Xb[idx]
+        yl = yb[idx]
+        Xl_arr = Xl.to_numpy(dtype=float) if isinstance(Xl, pd.DataFrame) else np.asarray(Xl)
+        labeled_X_parts.append(Xl_arr)
+        labeled_y_parts.append(yl)
+        if not self.adaptation_enabled:
+            return
+        if retrain:
+            X_recent = np.concatenate(labeled_X_parts)[-self.drift_retrainer.retrain_window :]
+            y_recent = np.concatenate(labeled_y_parts)[-self.drift_retrainer.retrain_window :]
+            self.model.partial_fit(X_recent, y_recent)
+        elif hasattr(self.model, "partial_fit"):
+            self.model.partial_fit(Xl, yl)
+        else:
+            self.model.fit(Xl, yl)
+
     # ------------------------------------------------------------------ #
-    # convenience
+    # Вспомогательные методы
     # ------------------------------------------------------------------ #
     def results_frame(self) -> pd.DataFrame:
-        """Return recorded metrics as a DataFrame (one row per batch)."""
+        """Возвращает recorded metrics как DataFrame, одну строку на batch."""
         rows = []
         for r in self.results:
             rows.append(
@@ -311,7 +384,7 @@ class StreamSimulator:
         return pd.DataFrame(rows)
 
     def overall_metrics(self) -> dict[str, float]:
-        """Aggregate metrics over all evaluated batches."""
+        """Агрегирует metrics по всем evaluated batches."""
         if not self.results:
             return {}
         evaluated = self.results[self.warmup_batches :]
@@ -322,7 +395,11 @@ class StreamSimulator:
         labeled = np.concatenate([r.labeled_mask for r in evaluated])
         return {
             "pr_auc_overall": pr_auc(y_true, y_score),
-            "f1_overall": f1_at_threshold(y_true, y_score),
+            "f1_overall": f1_at_threshold(
+                y_true,
+                y_score,
+                threshold=float(self.strategy_context.get("f1_threshold", 0.5)),
+            ),
             "recall_at_budget_overall": recall_at_budget(y_true, y_score, labeled),
             "labels_spent_total": float(self.labels_spent_total),
             "n_batches_evaluated": float(len(evaluated)),

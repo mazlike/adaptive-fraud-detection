@@ -1,4 +1,4 @@
-"""Unified experiment pipeline assembled from the YAML config."""
+"""Unified experiment pipeline, собранный из YAML config."""
 
 from __future__ import annotations
 
@@ -11,21 +11,30 @@ import pandas as pd
 from afd.baseline import BaselineModel
 from afd.data import SyntheticStreamConfig, SyntheticStreamGenerator, load_real_dataset
 from afd.detector import ADWINDetector, DriftRetrainer
-from afd.metrics import detection_delay, false_alarm_count, recovery_time
+from afd.features import ChronologicalFeatureAdapter
+from afd.metrics import best_f1_threshold, detection_delay, false_alarm_count, recovery_time
 from afd.simulator import StreamSimulator
 
 
+_REAL_DATA_CACHE: dict[tuple[Any, ...], tuple[pd.DataFrame, pd.Series]] = {}
+
+
 class ExperimentPipeline:
-    """Assemble dataset, model, detector, AL loop, simulator and metrics."""
+    """Собирает dataset, model, detector, AL loop, simulator и metrics."""
 
     def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
 
     def run(self, seed: int) -> dict[str, Any]:
-        """Run one seed of the experiment; return metrics dict."""
+        """Запускает experiment для одного seed и возвращает metrics dict."""
         cfg = deepcopy(self.config)
         dataset_cfg = cfg["dataset"]
-        X, y, drift_points = self._load_data(dataset_cfg, seed)
+        X, y, drift_points = self._load_data(
+            dataset_cfg,
+            seed,
+            batch_size=int(cfg["simulator"]["batch_size"]),
+            warmup_batches=int(cfg["simulator"]["warmup_batches"]),
+        )
 
         model_cfg = dict(cfg["model"])
         model_type = model_cfg.pop("type", "lightgbm")
@@ -38,11 +47,19 @@ class ExperimentPipeline:
 
         simulator_cfg = cfg["simulator"]
         al_cfg = cfg["active_learning"]
+        selected_threshold = self._validation_threshold(
+            model,
+            X,
+            y,
+            batch_size=int(cfg["simulator"]["batch_size"]),
+            warmup_batches=int(cfg["simulator"]["warmup_batches"]),
+            evaluation_cfg=cfg["evaluation"],
+        )
         strategy_context = {
             "strategy": al_cfg.get("strategy", "uncertainty"),
             "uncertainty_measure": al_cfg.get("uncertainty_measure", "margin"),
             "rare_aware": al_cfg.get("rare_aware", {}),
-            "f1_threshold": cfg["evaluation"].get("f1_threshold", 0.5),
+            "f1_threshold": selected_threshold,
         }
 
         retrainer = None
@@ -77,8 +94,8 @@ class ExperimentPipeline:
         simulator.run(X, y)
 
         frame = simulator.results_frame()
-        # Batch-level rolling PR-AUC is computed from the already evaluated
-        # batch PR-AUC values; warm-up rows remain NaN and are not included.
+        # Batch-level rolling PR-AUC считается по уже evaluated batch PR-AUC;
+        # warm-up rows остаются NaN и не включаются.
         rolling_window = int(cfg["evaluation"].get("pr_auc_window", 50))
         frame["pr_auc_rolling"] = np.nan
         if rolling_window > 0 and len(frame) > simulator.warmup_batches:
@@ -115,6 +132,7 @@ class ExperimentPipeline:
                 "recovery_time_batches": recovery_values,
                 "retrain_batches": simulator.retrain_batches,
                 "fraud_rate": float(np.mean(y)),
+                "selected_threshold": selected_threshold,
             }
         )
         return {
@@ -124,9 +142,34 @@ class ExperimentPipeline:
         }
 
     @staticmethod
+    def _validation_threshold(
+        model: BaselineModel,
+        X: pd.DataFrame,
+        y: pd.Series,
+        batch_size: int,
+        warmup_batches: int,
+        evaluation_cfg: dict[str, Any],
+    ) -> float:
+        """Настраивает decision threshold только на последнем warm-up batch."""
+        default = float(evaluation_cfg.get("f1_threshold", 0.5))
+        if evaluation_cfg.get("threshold_strategy", "fixed") != "validation_f1":
+            return default
+        if warmup_batches < 2:
+            return default
+        split = batch_size
+        end = min(2 * batch_size, len(y))
+        if end <= split:
+            return default
+        model.fit(X.iloc[:split], y.iloc[:split])
+        score = model.predict_proba(X.iloc[split:end])
+        return best_f1_threshold(y.iloc[split:end].to_numpy(), score, default=default)
+
+    @staticmethod
     def _load_data(
         dataset_cfg: dict[str, Any],
         seed: int,
+        batch_size: int = 1000,
+        warmup_batches: int = 10,
     ) -> tuple[pd.DataFrame, pd.Series, list[int]]:
         source = dataset_cfg.get("source", "synthetic")
         if source == "synthetic":
@@ -145,13 +188,74 @@ class ExperimentPipeline:
             )
             return SyntheticStreamGenerator(generator_cfg).generate()
 
-        X, y = load_real_dataset(
-            path=dataset_cfg.get("path"),
-            source=source,
-            time_column=dataset_cfg.get("time_column", "TransactionDT"),
-            target_column=dataset_cfg.get("target_column", "isFraud"),
+        time_column = dataset_cfg.get("time_column", "TransactionDT")
+        path = dataset_cfg.get("path")
+        cache_key = (
+            source,
+            str(path),
+            time_column,
+            dataset_cfg.get("target_column", "isFraud"),
+            bool(dataset_cfg.get("include_categorical", True)),
+            batch_size,
+            warmup_batches,
+            bool(dataset_cfg.get("scale_numeric", False)),
+            tuple(dataset_cfg.get("feature_columns") or ()),
+            tuple(dataset_cfg.get("behavioral_entities") or ()),
         )
-        numeric = X.select_dtypes(include=[np.number]).columns
-        X = X.loc[:, numeric].copy()
-        X = X.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        cached = _REAL_DATA_CACHE.get(cache_key)
+        if cached is not None:
+            X_cached, y_cached = cached
+            return X_cached, y_cached, []
+
+        X, y = load_real_dataset(
+            path=path,
+            source=source,
+            time_column=time_column,
+            target_column=dataset_cfg.get("target_column", "isFraud"),
+            include_categorical=bool(dataset_cfg.get("include_categorical", True)),
+            feature_columns=dataset_cfg.get("feature_columns"),
+        )
+        adapter = ChronologicalFeatureAdapter(
+            time_column=time_column,
+            include_categorical=bool(dataset_cfg.get("include_categorical", True)),
+            scale_numeric=bool(dataset_cfg.get("scale_numeric", False)),
+            behavioral_entities=dataset_cfg.get("behavioral_entities"),
+        )
+        warmup_end = min(len(X), batch_size * warmup_batches)
+        transformed_parts = [
+            adapter.fit_transform(X.iloc[:warmup_end])
+        ]
+        transformed_parts.extend(
+            adapter.transform(X.iloc[start:end])
+            for start in range(warmup_end, len(X), batch_size)
+            for end in [min(start + batch_size, len(X))]
+        )
+        X = pd.concat(transformed_parts, axis=0)
+        _REAL_DATA_CACHE[cache_key] = (X, y)
         return X, y, []
+
+    @staticmethod
+    def _preprocess_real_features(
+        X: pd.DataFrame,
+        time_column: str,
+        batch_size: int,
+        warmup_batches: int,
+        include_categorical: bool = True,
+        scale_numeric: bool = False,
+        behavioral_entities: list[str] | None = None,
+    ) -> pd.DataFrame:
+        """Compatibility adapter для callers, передающих полный frame."""
+        adapter = ChronologicalFeatureAdapter(
+            time_column=time_column,
+            include_categorical=include_categorical,
+            scale_numeric=scale_numeric,
+            behavioral_entities=behavioral_entities,
+        )
+        warmup_end = min(len(X), batch_size * warmup_batches)
+        parts = [adapter.fit_transform(X.iloc[:warmup_end])]
+        parts.extend(
+            adapter.transform(X.iloc[start:end])
+            for start in range(warmup_end, len(X), batch_size)
+            for end in [min(start + batch_size, len(X))]
+        )
+        return pd.concat(parts, axis=0)

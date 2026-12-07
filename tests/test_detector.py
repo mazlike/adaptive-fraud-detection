@@ -1,4 +1,4 @@
-"""Stage 3 tests for ADWIN and drift-triggered retraining."""
+"""Тесты Stage 3 для ADWIN и drift-triggered retraining."""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def test_retrainer_ignores_alarm_from_another_batch() -> None:
 
 
 def test_score_detector_observes_unlabeled_samples() -> None:
-    """Score monitoring must not depend on the active-label budget."""
+    """Score monitoring не должен зависеть от active-label budget."""
 
     class ScoreModel:
         def fit(self, X, y):

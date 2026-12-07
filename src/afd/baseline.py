@@ -1,13 +1,12 @@
-"""Baseline model without adaptation plus imbalance handling.
+"""Базовая модель без adaptation и обработка дисбаланса классов.
 
-Trains once on the initial window (no adaptation). Imbalance handling is
-config-driven and applied only through sample/class weights derived from past
-data — no future information is used.
+Модель обучается на начальном окне. Обработка дисбаланса задаётся конфигурацией
+и использует sample/class weights, рассчитанные только по прошлым данным.
 
-Options:
+Варианты:
 - class_weight: "none" | "balanced" | "manual"
-- LightGBM scale_pos_weight (positive-class weight)
-- cost-sensitive sample weights from cost_fp / cost_fn
+- LightGBM scale_pos_weight
+- cost-sensitive sample weights из cost_fp / cost_fn
 """
 
 from __future__ import annotations
@@ -19,17 +18,23 @@ import pandas as pd
 
 try:
     from lightgbm import LGBMClassifier
-except ImportError:  # pragma: no cover - LightGBM optional at import time
+except ImportError:  # pragma: no cover - LightGBM необязателен при импорте
     LGBMClassifier = None  # type: ignore[assignment]
 
-from sklearn.linear_model import LogisticRegression
+try:
+    from xgboost import XGBClassifier
+except ImportError:  # pragma: no cover - XGBoost необязателен при импорте
+    XGBClassifier = None  # type: ignore[assignment]
+
+from sklearn.linear_model import LogisticRegression, SGDClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier
 
 
 class BaselineModel:
-    """Model trained once on the initial window; no adaptation.
+    """Модель, обученная на начальном окне без adaptation.
 
-    ``fit`` runs on past data only. ``partial_fit`` retrains on a provided
-    window and is used by the drift-triggered retraining stage (Stage 3).
+    ``fit`` работает только с прошлыми данными. ``partial_fit`` переобучает
+    модель на переданном окне и используется на этапе drift-triggered retraining.
     """
 
     def __init__(
@@ -61,9 +66,10 @@ class BaselineModel:
         self.kwargs = kwargs
         self._model: object | None = None
         self._feature_names: list[str] | None = None
+        self._validate_model_configuration()
 
     # ------------------------------------------------------------------ #
-    # internal helpers
+    # Внутренние вспомогательные методы
     # ------------------------------------------------------------------ #
     def _as_array(self, X: pd.DataFrame | np.ndarray) -> np.ndarray:
         if isinstance(X, pd.DataFrame):
@@ -77,7 +83,7 @@ class BaselineModel:
         y: np.ndarray,
         class_weight_mode: Literal["none", "balanced", "manual"],
     ) -> np.ndarray:
-        """Build one explicit weighting scheme from past labels only."""
+        """Строит схему weighting только по прошлым labels."""
         y = np.asarray(y)
         w = np.ones(y.shape[0], dtype=float)
         if class_weight_mode == "balanced":
@@ -95,7 +101,30 @@ class BaselineModel:
             w[y == 1] *= self.scale_pos_weight
         return w
 
-    def _build_model(self) -> object:
+    def _validate_model_configuration(self) -> None:
+        base_model = self._build_model(include_extra_kwargs=False)
+        get_params = getattr(base_model, "get_params", None)
+        if not callable(get_params):
+            raise TypeError(
+                f"Model type {self.model_type!r} does not expose estimator parameters"
+            )
+
+        supported_parameters = set(get_params(deep=False))
+        unsupported_parameters = sorted(set(self.kwargs) - supported_parameters)
+        if unsupported_parameters:
+            names = ", ".join(unsupported_parameters)
+            raise ValueError(
+                f"Unsupported parameters for model_type {self.model_type!r}: {names}"
+            )
+
+        try:
+            self._build_model()
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Invalid parameters for model_type {self.model_type!r}: {exc}"
+            ) from exc
+
+    def _build_model(self, *, include_extra_kwargs: bool = True) -> object:
         if self.model_type == "lightgbm":
             if LGBMClassifier is None:  # pragma: no cover
                 raise RuntimeError("LightGBM is not installed")
@@ -108,26 +137,66 @@ class BaselineModel:
                 random_state=self.random_state,
                 n_jobs=1,
                 verbosity=-1,
+                force_col_wise=True,
             )
-            params.update(self.kwargs)
+            if include_extra_kwargs:
+                params.update(self.kwargs)
             return LGBMClassifier(**params)
         if self.model_type == "logistic":
+            logistic_kwargs = dict(self.kwargs) if include_extra_kwargs else {}
+            max_iter = int(logistic_kwargs.pop("max_iter", 1000))
             return LogisticRegression(
-                max_iter=1000,
+                max_iter=max_iter,
                 random_state=self.random_state,
-                **self.kwargs,
+                **logistic_kwargs,
+            )
+        if self.model_type == "sgd":
+            sgd_kwargs = dict(self.kwargs) if include_extra_kwargs else {}
+            return SGDClassifier(
+                loss=sgd_kwargs.pop("loss", "log_loss"),
+                max_iter=int(sgd_kwargs.pop("max_iter", 100)),
+                tol=sgd_kwargs.pop("tol", 1e-3),
+                random_state=self.random_state,
+                **sgd_kwargs,
+            )
+        if self.model_type == "hist_gbdt":
+            gbdt_kwargs = dict(self.kwargs) if include_extra_kwargs else {}
+            return HistGradientBoostingClassifier(
+                max_iter=int(gbdt_kwargs.pop("max_iter", 100)),
+                learning_rate=float(gbdt_kwargs.pop("learning_rate", 0.05)),
+                max_leaf_nodes=int(gbdt_kwargs.pop("max_leaf_nodes", 31)),
+                l2_regularization=float(gbdt_kwargs.pop("l2_regularization", 1.0)),
+                random_state=self.random_state,
+                **gbdt_kwargs,
+            )
+        if self.model_type == "xgboost":
+            if XGBClassifier is None:  # pragma: no cover
+                raise RuntimeError("XGBoost is not installed")
+            xgb_kwargs = dict(self.kwargs) if include_extra_kwargs else {}
+            return XGBClassifier(
+                n_estimators=self.n_estimators,
+                learning_rate=self.learning_rate,
+                max_depth=self.max_depth if self.max_depth > 0 else 6,
+                subsample=self.subsample,
+                colsample_bytree=self.colsample_bytree,
+                objective="binary:logistic",
+                eval_metric="logloss",
+                tree_method="hist",
+                n_jobs=1,
+                random_state=self.random_state,
+                **xgb_kwargs,
             )
         raise ValueError(f"Unknown model_type: {self.model_type!r}")
 
     def _positive_probability(self, proba: np.ndarray) -> np.ndarray:
-        """Normalize predict_proba output to P(fraud) column."""
+        """Нормализует predict_proba к колонке P(fraud)."""
         proba = np.asarray(proba)
         if proba.ndim == 2 and proba.shape[1] >= 2:
             return proba[:, 1]
         return proba.reshape(-1)
 
     # ------------------------------------------------------------------ #
-    # public API
+    # Публичный интерфейс
     # ------------------------------------------------------------------ #
     def fit(
         self,
@@ -135,15 +204,15 @@ class BaselineModel:
         y: pd.Series | np.ndarray,
         sample_weight: np.ndarray | None = None,
     ) -> "BaselineModel":
-        """Fit on past data only (no future information).
+        """Обучает только на прошлых данных, без future information.
 
-        Skips gracefully when ``y`` contains a single class (a classifier cannot
-        be trained on one class); the previously fitted model is preserved.
+        При одном классе в ``y`` обучение пропускается, а прежняя модель
+        сохраняется.
         """
         X_arr = self._as_array(X)
         y_arr = np.asarray(y).astype(np.int64).reshape(-1)
         if len(np.unique(y_arr)) < 2:
-            # Single-class window: cannot train; keep previous model if any.
+            # На окне одного класса обучиться нельзя; сохраняем прежнюю модель.
             return self
         if sample_weight is None:
             sample_weight = self._sample_weights(y_arr, self.class_weight)
@@ -152,7 +221,7 @@ class BaselineModel:
         return self
 
     def predict_proba(self, X: pd.DataFrame | np.ndarray) -> np.ndarray:
-        """Return P(fraud) for each row of X.
+        """Возвращает P(fraud) для каждой строки X.
 
         Returns zeros (predict all legitimate) if the model has not been fitted
         yet — e.g., when all warm-up data was single-class.
@@ -165,7 +234,7 @@ class BaselineModel:
         return self._positive_probability(proba)
 
     def predict(self, X: pd.DataFrame | np.ndarray, threshold: float = 0.5) -> np.ndarray:
-        """Hard predictions at ``threshold`` on P(fraud)."""
+        """Hard predictions при ``threshold`` на P(fraud)."""
         return (self.predict_proba(X) >= threshold).astype(np.int64)
 
     def partial_fit(
@@ -174,7 +243,7 @@ class BaselineModel:
         y: pd.Series | np.ndarray,
         sample_weight: np.ndarray | None = None,
     ) -> "BaselineModel":
-        """Retrain on the provided window (used for drift-triggered retraining).
+        """Переобучает модель на переданном окне для drift-triggered retraining.
 
         For LightGBM this refits a fresh model on ``X, y``; there is no true
         incremental update, so the window must contain enough recent labeled

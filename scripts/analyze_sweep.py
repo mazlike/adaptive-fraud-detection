@@ -1,10 +1,11 @@
-"""Summarize factorial sweep results and run paired Wilcoxon checks."""
+"""Сводит результаты factorial sweep и выполняет paired Wilcoxon checks."""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from scipy.stats import wilcoxon
 
@@ -58,8 +59,8 @@ def _paired_test(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Analyze factorial fraud experiments")
-    parser.add_argument("--results", required=True, help="Directory containing sweep_metrics.csv")
+    parser = argparse.ArgumentParser(description="Анализ factorial fraud experiments")
+    parser.add_argument("--results", required=True, help="Каталог со sweep_metrics.csv")
     args = parser.parse_args()
     results_dir = Path(args.results)
     source = results_dir / "sweep_metrics.csv"
@@ -75,6 +76,29 @@ def main() -> int:
         .reset_index()
     )
     summary.to_csv(results_dir / "sweep_summary.csv", index=False)
+
+    rng = np.random.default_rng(2026)
+    ci_rows: list[dict[str, object]] = []
+    for keys, group in frame.groupby(GROUP_COLUMNS, dropna=False):
+        for metric in ("pr_auc_overall", "recall_at_budget_overall"):
+            values = group[metric].dropna().to_numpy(dtype=float)
+            if not len(values):
+                continue
+            samples = rng.choice(values, size=(5000, len(values)), replace=True)
+            low, high = np.quantile(samples.mean(axis=1), [0.025, 0.975])
+            row = dict(zip(GROUP_COLUMNS, keys))
+            row.update(
+                {
+                    "metric": metric,
+                    "mean": float(values.mean()),
+                    "std": float(values.std(ddof=1)) if len(values) > 1 else 0.0,
+                    "n": int(len(values)),
+                    "bootstrap_ci_low": float(low),
+                    "bootstrap_ci_high": float(high),
+                }
+            )
+            ci_rows.append(row)
+    pd.DataFrame(ci_rows).to_csv(results_dir / "bootstrap_ci.csv", index=False)
 
     ranking = (
         frame.groupby(["drift_type", "budget_fraction", "strategy", "variant"], dropna=False)

@@ -1,1 +1,1 @@
-"""Tests for adaptive-fraud-detection."""
+"""Тесты adaptive-fraud-detection."""
