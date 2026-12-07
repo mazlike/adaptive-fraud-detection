@@ -20,7 +20,7 @@
 
 ## Стек
 
-Python 3.11+, numpy, pandas, scikit-learn, LightGBM, river (ADWIN), PyYAML, kagglehub, matplotlib, pytest.
+Python 3.11+, numpy, pandas, scikit-learn, LightGBM, XGBoost, river (ADWIN), PyYAML, kagglehub, matplotlib, pytest.
 Одна точка входа: `python -m afd.run --config configs/experiment.yaml`.
 
 ## Структура репозитория
@@ -31,12 +31,17 @@ adaptive-fraud-detection/
 ├── pyproject.toml                 # метаданные проекта + зависимости
 ├── requirements.txt               # зафиксированные версии пакетов
 ├── configs/
-│   └── experiment.yaml            # единый YAML-конфиг эксперимента
+│   ├── experiment.yaml            # основной синтетический эксперимент
+│   ├── report_experiment.yaml         # конфигурация факторного отчётного прогона
+│   ├── report_experiment_10seed.yaml  # расширенный прогон для отчёта
+│   └── real_*.yaml                # реальные датасеты и модельные пилоты
 ├── src/afd/
 │   ├── __init__.py
-│   ├── run.py                     # CLI: python -m afd.run --config configs/experiment.yaml
+│   ├── run.py                     # thin CLI adapter
+│   ├── experiment_runner.py       # single-run/sweep execution, progress and resume
 │   ├── data.py                    # загрузка IEEE-CIS (kagglehub) + синтетический генератор дрейфа
 │   ├── metrics.py                 # PR-AUC, rolling PR-AUC, F1, recall@budget, recovery_time, detection_delay, false_alarms
+│   ├── features.py                # causal chronological feature adapter (warm-up fit + batch transform)
 │   ├── simulator.py               # преквенциальный симулятор (test-then-train), бюджет разметки
 │   ├── baseline.py                # модель без адаптации + class weights / coût-чувствительное обучение
 │   ├── detector.py                # ADWIN (river) + дрейф-триггерное переобучение (стадия 3)
@@ -44,15 +49,31 @@ adaptive-fraud-detection/
 │   └── pipeline.py                # сборка конвейера из YAML (стадия 5)
 ├── tests/
 │   ├── __init__.py
-│   ├── test_config_loads.py       # стадия 0: конфиг + точка входа
-│   ├── test_data.py               # стадия 1: генератор, дрейф в t0, без shuffling
-│   └── test_simulator.py          # стадия 2: порядок test-then-train, бюджет не превышается, нет утечек
+│   ├── test_config_loads.py       # конфиги и точка входа
+│   ├── test_data.py               # загрузчик и генератор с дрейфом
+│   ├── test_features.py           # причинные хронологические признаки
+│   ├── test_baseline.py           # параметры адаптеров моделей
+│   └── test_simulator.py          # порядок, бюджет и отсутствие утечек
 ├── scripts/
 │   ├── plot_results.py             # графики batch-level PR-AUC и стоимости разметки
-│   └── analyze_sweep.py            # mean±std, ranking и paired Wilcoxon
+│   ├── analyze_sweep.py            # mean±std, ranking и paired Wilcoxon
+│   ├── plot_sweep_report.py        # отчётные графики factorial sweep
+│   ├── analyze_monthly.py          # сводка real-data метрик по времени
+│   └── tune_ieee_models.py         # подбор HistGBDT / XGBoost на warm-up
 └── docs/
-    └── stage0_literature_and_metrics.md  # обзор методов, выбор метрик, допущения
+    ├── stage0_literature_and_metrics.md  # обзор методов, выбор метрик, допущения
+    └── practice_report.md          # результаты экспериментов для учебной практики
 ```
+
+### Causal feature preparation
+
+Для real-data потоков `ExperimentPipeline` использует
+`ChronologicalFeatureAdapter`. Он обучает numeric statistics и categorical
+vocabulary только на warm-up, затем преобразует поток batch за batch. Новые
+категории получают `__unknown__`, а behavioral features для configured entities
+считаются только по предыдущим строкам и сохраняют состояние между batches.
+Mutable adapter state создаётся заново для каждого run; общий cache не содержит
+состояние entity aggregation.
 
 ## Быстрый старт
 
@@ -66,15 +87,39 @@ pip install -e .
 # 3. Прогон тестов (должны все проходить)
 pytest -q
 
-# 4. Пробный запуск точки входа (стадия 0 — только загрузка и валидация конфига)
+# 4. Запуск эксперимента
 python -m afd.run --config configs/experiment.yaml
 ```
 
-Ожидаемый вывод этапа 0:
+Во время выполнения выводится прогресс с количеством завершённых запусков,
+скоростью и ETA. Для sweep:
+
+```powershell
+python -m afd.run --config configs/report_experiment_10seed.yaml --sweep
+```
+
+Sweep сохраняет каждый успешный запуск сразу в
+`sweep_checkpoint.jsonl`, а агрегаты — в `sweep_metrics.csv` и
+`sweep_batch_metrics.csv`. Повторный запуск автоматически пропускает
+успешные кейсы и продолжает незавершённые. Сводка состояния хранится в
+`checkpoint.json`; ошибки записываются как `status: failed` с текстом
+исключения. Чтобы начать заново:
+
+```powershell
+python -m afd.run --config configs/report_experiment_10seed.yaml --sweep --no-resume
+```
+
+Для CI или перенаправления вывода прогресс можно отключить:
+
+```powershell
+python -m afd.run --config configs/experiment.yaml --no-progress
+```
+
+Пример вывода:
 ```
 [afd.run] config loaded: configs/experiment.yaml
-[afd.run] experiment: stage0_smoke_test
-[afd.run] Stage 0 smoke test: config is valid. Pipeline not yet implemented.
+[afd.run] experiment: stage5_pipeline
+[afd.progress] 1/3 ( 33.3%) rate=0.42 runs/min eta=4.8 min
 ```
 
 ## Источник данных
@@ -91,14 +136,20 @@ dataset:
 ```
 Если `path` не задан, код вызовет `kagglehub.competition_download('ieee-fraud-detection')` — для этого нужны учётные данные Kaggle (`KAGGLE_USERNAME`/`KAGGLE_KEY` или `~/.kaggle/kaggle.json`). Строки сортируются по времени без перемешивания; колонки-идентификаторы удаляются.
 
+Поддерживаемые источники Kaggle:
+- Credit Card Fraud: `mlg-ulb/creditcardfraud`;
+- Bank Account Fraud (NeurIPS 2022): `sgpjesus/bank-account-fraud-dataset-neurips-2022`;
+- IEEE-CIS Fraud Detection: `kagglehub.competition_download('ieee-fraud-detection')`;
+- Credit Card Fraud Detection Dataset 2023: `nelgiriyewithana/credit-card-fraud-detection-dataset-2023`.
+
 ## Конфигурация эксперимента
 
 Единственный конфиг: `configs/experiment.yaml`. Ключи на английском, комментарии объясняют назначение и допустимые значения. Основные секции:
 
 - `experiment` — имя, сид, output_dir
-- `dataset` — источник (synthetic / ieee-cis), параметры генератора, тип дрейфа (`none` / `sudden` / `gradual`), `t0`, `width`, `interpolation` (`linear` / `sigmoid`), сид
+- `dataset` — источник (synthetic / ieee-cis / creditcard / bank_account_fraud), параметры генератора, тип дрейфа (`none` / `sudden` / `gradual`), `t0`, `width`, `interpolation` (`linear` / `sigmoid`), сид
 - `simulator` — `batch_size`, `warmup_batches`
-- `model` — `lightgbm` / `logistic`, `class_weight` (`none` / `balanced` / `manual`), `scale_pos_weight`, `cost_fp` / `cost_fn`, гиперпараметры
+- `model` — `lightgbm` / `logistic` / `sgd` / `hist_gbdt` / `xgboost`, `class_weight` (`none` / `balanced` / `manual`), `scale_pos_weight`, `cost_fp` / `cost_fn`, гиперпараметры
 - `detector` — `enabled`, `type` (`adwin`), `delta`, `clock`, `input_signal` (`error` / `score`), `retrain_window`, `cooldown_batches`, `warmup_batches`
 - `active_learning` — `enabled`, `budget_fraction` (0.01 / 0.05 / 0.10), `total_budget`, `strategy` (`random` / `uncertainty` / `rare_aware`), `uncertainty_measure`, параметры `rare_aware`
 - `evaluation` — метрики, окно rolling PR-AUC, порог F1, уровень восстановления
@@ -149,6 +200,11 @@ pytest tests/test_active_learning.py -q  # только стадия 4
 - Для `source: creditcard` необходимо явно указать локальный CSV path и
   соответствующие `time_column`/`target_column` (обычно `Time`/`Class`);
   автоматическая загрузка доступна только для IEEE-CIS через KaggleHub.
+- Для `source: bank_account_fraud` используется локальный CSV
+  `Bank_Account_Fraud_(NeurIPS_2022).csv` (Kaggle:
+  `sgpjesus/bank-account-fraud-dataset-neurips-2022`), порядок по `month`, target
+  `fraud_bool`; числовые пропуски и категориальные признаки кодируются по
+  warm-up данным, без использования будущих строк.
 - Дрейф вставлен ровно в позицию `t0` (ground truth хранится в `drift_points`).
 - Генерация детерминирована при фиксированном сиде.
 
@@ -160,9 +216,12 @@ pytest tests/test_active_learning.py -q  # только стадия 4
 numpy==1.26.4
 pandas==2.3.3
 scikit-learn==1.9.1
+scipy==1.17.1
 lightgbm==4.7.0
+xgboost==3.4.1
 river==0.23.0
 PyYAML==6.0.3
+typing_extensions==4.15.0
 matplotlib==3.11.2
 kagglehub==1.0.3
 pytest==9.2.0

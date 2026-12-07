@@ -1,0 +1,893 @@
+# Отчёт по учебной практике
+
+## Тема
+
+**Прототип адаптивного ML-pipeline для обнаружения мошеннических транзакций
+с активным обучением в условиях дрейфа концепций и дисбаланса классов**
+
+**Выполняет:** Суббота Даниил Олегович
+
+## 1. Цель и реализованный прототип
+
+Цель работы — проверить, помогают ли детектирование concept drift,
+дрейф-triggered retraining и active learning сохранять качество fraud detection
+при сильном дисбалансе и ограниченном бюджете разметки.
+
+В прототип вошли:
+
+- chronological synthetic stream с базовой fraud rate 1% до дрейфа;
+- sudden и gradual concept drift с известной точкой `t0`;
+- prequential test-then-train evaluation;
+- static baseline без post-warm-up адаптации;
+- ADWIN с `score` signal;
+- retraining по recent labeled window;
+- random, uncertainty и rare-aware active learning;
+- бюджеты 1%, 5% и 10%;
+- сохранение batch-level и aggregate metrics;
+- paired Wilcoxon comparisons по одинаковым seed/stream conditions.
+
+## 2. Дизайн фактического эксперимента
+
+Выполнен факторный запуск на 10 фиксированных seeds:
+
+```text
+2 drift types × 3 budgets × 3 strategies × 3 variants × 10 seeds
+= 540 runs
+```
+
+Варианты:
+
+- `baseline`: static model, без ADWIN и active learning;
+- `adwin`: ADWIN включён, active learning выключен;
+- `adwin_al`: ADWIN и active learning включены.
+
+Использована конфигурация
+[report_experiment_10seed.yaml](../configs/report_experiment_10seed.yaml):
+
+- 12 000 synthetic samples;
+- 20 features, 8 informative;
+- базовая fraud rate 1% для исходной концепции;
+- batch size 500;
+- warm-up 4 batches;
+- Logistic Regression с balanced class weights;
+- seeds `7`, `17`, `42`, `99`, `123`, `2024`, `2025`, `2026`, `31415`,
+  `271828`.
+
+Это **не результат на IEEE-CIS или Credit Card Fraud**, а воспроизводимый
+synthetic experiment. Реальный датасет в данном запуске не использовался.
+После смены концепции фактическая доля fraud меняется; значения до и после
+дрейфа приведены в разделе 3.1.
+
+Команды запуска:
+
+```powershell
+.\.venv\Scripts\python.exe -m afd.run `
+  --config configs\report_experiment_10seed.yaml --sweep
+
+.\.venv\Scripts\python.exe scripts\analyze_sweep.py `
+  --results results\practice_report_10seed
+
+.\.venv\Scripts\python.exe scripts\plot_sweep_report.py `
+  --results results\practice_report_10seed
+```
+
+## 3. Основные результаты
+
+### 3.1. Деградация baseline после drift
+
+Средняя fraud rate и средний batch-level PR-AUC baseline по десяти seeds:
+
+| Drift | Fraud rate: до → после | PR-AUC: до | PR-AUC: после | Снижение PR-AUC |
+|---|---:|---:|---:|---:|
+| Sudden | 0.975% → 2.080% | 0.2970 ± 0.0792 | 0.0155 ± 0.0032 | 0.2815 ± 0.0802 |
+| Gradual | 0.975% → 2.064% | 0.2970 ± 0.0792 | 0.0153 ± 0.0025 | 0.2816 ± 0.0802 |
+
+После смены концепции меняется и фактическая доля положительного класса:
+конфигурация задаёт 1% для исходной концепции, но не фиксирует prevalence
+после drift. Для phase-aligned сравнения pre-drift — batches с индексами `<12`;
+устойчивая post-drift фаза начинается с batch `12` для sudden и с batch `15`
+для gradual, после окончания интерполяции. Ранее gradual post-drift включал
+переходные batches от `t0`; поэтому прежние `1.738%`, `0.0261` и `p=0.0137`
+не являются сравнением установившихся фаз и здесь заменены. Снижение baseline
+наблюдалось при обоих типах дрейфа, но после выравнивания фаз разница между
+падениями не обнаружена: sudden минус gradual `-0.00016`, bootstrap 95% CI
+`[-0.00074, 0.00035]`, paired Wilcoxon `p=0.7695` (`n=10`). Это вывод только
+для проверенной synthetic-конфигурации.
+
+### 3.2. Средние показатели вариантов
+
+| Drift | Variant | Mean PR-AUC ± SD | Mean recall@budget ± SD | Mean labels |
+|---|---|---:|---:|---:|
+| Sudden | baseline | 0.0330 ± 0.0088 | 0.0000 ± 0.0000 | 0 |
+| Sudden | adwin | 0.0330 ± 0.0088 | 0.0000 ± 0.0000 | 0 |
+| Sudden | adwin_al | 0.0511 ± 0.0120 | 0.1074 ± 0.0231 | 533.3 |
+| Gradual | baseline | 0.0366 ± 0.0104 | 0.0000 ± 0.0000 | 0 |
+| Gradual | adwin | 0.0366 ± 0.0104 | 0.0000 ± 0.0000 | 0 |
+| Gradual | adwin_al | 0.0480 ± 0.0079 | 0.0986 ± 0.0209 | 533.3 |
+
+`adwin` без active learning не получает labels для retraining, поэтому в этой
+конфигурации он практически совпадает со static baseline. Это ожидаемое
+следствие строгой постановки: evaluation labels доступны для оценки, но не
+могут автоматически поступать в обучение.
+
+Средние значения выше рассчитаны по всем budgets и strategies. По десяти
+paired seeds `adwin_al` повысил средний PR-AUC относительно baseline на
+`0.0181` при sudden и на `0.0114` при gradual drift; для этих per-seed
+средних paired Wilcoxon дал `p=0.0020` в обоих случаях. Это агрегированный
+эффект по проверенной матрице, а не утверждение, что каждый strategy/budget
+улучшает PR-AUC.
+
+### 3.3. Лучшие режимы по PR-AUC
+
+| Drift | Budget | Strategy | Variant | PR-AUC mean ± std | Recall mean |
+|---|---:|---|---|---:|---:|
+| Sudden | 1% | random | adwin_al | 0.0549 ± 0.0195 | 0.0105 |
+| Sudden | 5% | random | adwin_al | 0.0621 ± 0.0161 | 0.0580 |
+| Sudden | 10% | rare-aware | adwin_al | 0.0746 ± 0.0347 | 0.3582 |
+| Gradual | 1% | random | adwin_al | 0.0553 ± 0.0218 | 0.0106 |
+| Gradual | 5% | random | adwin_al | 0.0688 ± 0.0202 | 0.0615 |
+| Gradual | 10% | rare-aware | adwin_al | 0.0635 ± 0.0306 | 0.3095 |
+
+Максимальный recall был получен у rare-aware при бюджете 10%, особенно для
+sudden drift. При бюджетах 1% и 5% лучший PR-AUC показал random; лучший
+результат по PR-AUC не совпадает с лучшим результатом по recall.
+
+## 4. Графики
+
+### Sudden drift
+
+![Sudden drift: PR-AUC и recall в зависимости от бюджета](../results/practice_report_10seed/sudden_quality_budget.png)
+
+### Gradual drift
+
+![Gradual drift: PR-AUC и recall в зависимости от бюджета](../results/practice_report_10seed/gradual_quality_budget.png)
+
+### Временная динамика качества при бюджете 5%
+
+![Temporal rolling PR-AUC](../results/practice_report_10seed/temporal_quality_budget_5pct.png)
+
+Графики также сохранены в:
+
+- [sudden_quality_budget.png](../results/practice_report_10seed/sudden_quality_budget.png)
+- [gradual_quality_budget.png](../results/practice_report_10seed/gradual_quality_budget.png)
+- [temporal_quality_budget_5pct.png](../results/practice_report_10seed/temporal_quality_budget_5pct.png)
+
+## 5. Проверка гипотез
+
+### H1 — частично подтверждена в synthetic эксперименте
+
+Без адаптации PR-AUC снизился при обоих типах дрейфа. Среднее падение составило
+`0.2815` для sudden и `0.2816` для gradual при сравнении установившихся фаз.
+Гипотеза о более сильном падении при sudden не получила поддержки: разница
+падений sudden минус gradual — `-0.00016`, bootstrap 95% CI
+`[-0.00074, 0.00035]`, paired Wilcoxon `p=0.7695` (`n=10`). Ранее gradual
+post-drift рассчитывался от начала перехода и включал переходные batches;
+эта несопоставимая фазовая схема давала кажущееся преимущество sudden и теперь
+не используется для вывода о H1.
+
+Статус: **частично подтверждена для проверенной synthetic конфигурации**.
+Поддержана часть о заметной деградации без адаптации; часть о более сильном
+вреде sudden drift не подтверждена после выравнивания фаз. Результат включает
+как concept shift, так и изменение fraud prevalence. Проверка на HistGBDT
+приведена в разделе 16 и показывает такой же вывод. На реальных данных H1 не
+проверялась: размеченных sudden/gradual drift points нет.
+
+### H2 — частично подтверждена
+
+В среднем по бюджетам и стратегиям `adwin_al` повысил PR-AUC относительно
+baseline с `0.0330` до `0.0511` при sudden и с `0.0366` до `0.0480` при
+gradual drift. Paired Wilcoxon по средним каждого seed дал `p=0.0020` для
+обоих типов. Recall@budget также вырос с нуля до `0.1074` и `0.0986`
+соответственно. При этом результат неодинаков для всех сочетаний стратегии и
+бюджета, а парные тесты по отдельным настройкам не корректировались на
+множественные сравнения.
+
+В `50/90` sudden и `52/90` gradual комбинаций `adwin_al` достигла порога
+recovery в 95% от pre-drift PR-AUC; среди достигших среднее время составило
+`4.2` и `4.0` batches. Для gradual `t0` отмечает начало интерполяции, поэтому
+нулевое время не обязательно означает восстановление после завершения дрейфа.
+`adwin` без active learning не получает labels и совпадает с baseline.
+
+Статус: **частично подтверждена**: средние PR-AUC и recall улучшились, но
+эффект зависит от настройки, а recovery при gradual drift требует осторожной
+интерпретации.
+
+### H3 — не подтверждена однозначно
+
+Uncertainty не превосходила random по PR-AUC: при бюджетах 1% различие
+статистически значимо в пользу random при обоих drift types; различия также
+значимы при отдельных больших бюджетах. При sudden drift и бюджете 5%
+uncertainty повысила recall относительно random (`0.1105` против `0.0580`,
+`p=0.0195`), но это не универсальный эффект.
+
+Статус: **не подтверждена как общее преимущество**; наблюдается отдельный
+recall-эффект, тогда как PR-AUC часто лучше у random.
+
+### H4 — частично подтверждена
+
+Rare-aware превосходила uncertainty по recall в среднем для всех шести
+сочетаний drift type и budget; paired differences были статистически значимы
+в отдельных режимах, включая sudden при 10% (`0.3582` против `0.1742`,
+`p=0.0059`). По PR-AUC устойчивого превосходства над uncertainty нет.
+
+Статус: **частично подтверждена для recall**, но не для PR-AUC. Pairwise
+`p`-значения не скорректированы на множественные сравнения.
+
+### H5 — не подтверждена на статистически достаточном уровне
+
+Преимущество rare-aware по recall над random увеличивалось с бюджетом:
+`0.0118` → `0.0714` → `0.2668` при sudden и `0.0195` → `0.0570` → `0.2199`
+при gradual drift.
+
+Статус: **не подтверждена в проверенных synthetic условиях**; для recall
+наблюдается противоположный тренд.
+
+## 6. ADWIN и ограничения интерпретации
+
+Для `adwin_al` среднее число false alarms составило:
+
+| Drift | Mean false alarms |
+|---|---:|
+| Sudden | 4.02 |
+| Gradual | 3.28 |
+
+Это существенный риск: retraining может запускаться не только из-за истинного
+drift, но и из-за fluctuations score signal. Поэтому в текущем виде ADWIN
+следует считать рабочим исследовательским baseline, а не оптимальным detector.
+
+Основные ограничения:
+
+1. Synthetic generator не заменяет проверку на реальном временном датасете.
+2. Использовано 10 seed на одной synthetic-конфигурации; это не покрывает
+   разнообразие реальных потоков.
+3. В основном Logistic-анализе pairwise comparisons между стратегиями не
+   корректировались; их отдельные `p`-значения exploratory. Для HistGBDT в
+   разделе 16 приведены Holm-корректировки внутри семейств тестов.
+4. В `adwin` без AL нет acquired labels для retraining.
+5. Средний PR-AUC может скрывать неоднородность по batch и по фазам drift.
+6. Параметры ADWIN, rare-aware shares и retrain window не оптимизировались
+   nested validation и должны рассматриваться как заранее выбранные настройки.
+
+## 7. Итоговый вывод
+
+Прототип и экспериментальная инфраструктура работают end-to-end. В десяти
+повторах controlled synthetic stream baseline терял PR-AUC после drift на
+обеих проверенных моделях. Результаты адаптации зависят от модели: на Logistic
+Regression `adwin_al` улучшил средние
+PR-AUC и recall, а на HistGBDT статистически устойчиво вырос recall, но
+улучшение PR-AUC не подтвердилось. После phase alignment не обнаружено, что
+sudden drift ухудшает качество сильнее gradual. Rare-aware показывала рост
+recall при увеличении бюджета, но модельное сравнение не подтверждает
+универсального преимущества стратегии.
+
+Эти результаты относятся к одному synthetic generator и двум конфигурациям
+модели; они не доказывают превосходства стратегий на реальных данных. На
+реальном Bank Account Fraud у адаптации также есть trade-off между recall и
+общим PR-AUC. Для дальнейшего исследования необходимы другие временные
+датасеты, больше seeds и заранее заданные критерии восстановления.
+
+## 8. Артефакты эксперимента
+
+- [sweep_metrics.csv](../results/practice_report_10seed/sweep_metrics.csv)
+- [sweep_batch_metrics.csv](../results/practice_report_10seed/sweep_batch_metrics.csv)
+- [sweep_summary.csv](../results/practice_report_10seed/sweep_summary.csv)
+- [best_configurations.csv](../results/practice_report_10seed/best_configurations.csv)
+- [paired_wilcoxon.csv](../results/practice_report_10seed/paired_wilcoxon.csv)
+- [bootstrap_ci.csv](../results/practice_report_10seed/bootstrap_ci.csv)
+- [report_experiment_10seed.yaml](../configs/report_experiment_10seed.yaml)
+
+## 9. Дополнительный запуск на реальном CSV
+
+После synthetic эксперимента был выполнен диагностический запуск на
+`creditcard_2023.csv`, источник Kaggle:
+`nelgiriyewithana/credit-card-fraud-detection-dataset-2023`.
+
+Конфигурация:
+
+[real_creditcard_2023.yaml](../configs/real_creditcard_2023.yaml)
+
+Выполнена матрица из 18 запусков:
+
+```text
+1 observed order × 3 budgets × 3 strategies × 2 variants × 1 seed
+= 18 runs
+```
+
+Для real-data запуска использован `id` как доступный порядок строк, а `Class`
+как target. Это решение технически сохраняет порядок строк, но не доказывает,
+что `id` является физическим временем транзакции.
+
+### Диагностика датасета
+
+| Свойство | Значение |
+|---|---:|
+| Число строк | 568 630 |
+| Число признаков после удаления `id` | 30 |
+| Fraud rate по всему файлу | 50.0% |
+| Fraud rate в первом квартиле `id` | 0.189% |
+| Fraud rate во втором квартиле `id` | 0.157% |
+| Fraud rate в третьем квартиле `id` | 99.654% |
+| Fraud rate в четвёртом квартиле `id` | 100.0% |
+
+Таким образом, файл непригоден как чистая проверка severe class imbalance:
+в нём присутствует сильное упорядочивание target по `id`. Высокие значения
+PR-AUC нельзя сравнивать напрямую с synthetic результатами. Наблюдаемый
+скачок распределения класса является свойством организации файла и может
+вызывать detector alarms, а не обязательно отражает реальный concept drift.
+
+### Результаты real-data diagnostic sweep
+
+| Budget | Strategy | Variant | PR-AUC | F1 | Recall@budget | Labels | ADWIN alarms |
+|---:|---|---|---:|---:|---:|---:|---:|
+| 1% | random | adwin_al | 0.9987 | 0.9751 | 0.0100 | 5 486 | 12 |
+| 1% | uncertainty | adwin_al | 0.9688 | 0.9142 | 0.0105 | 5 486 | 16 |
+| 1% | rare-aware | adwin_al | 0.9505 | 0.7094 | 0.0113 | 5 486 | 19 |
+| 5% | random | adwin_al | 0.9845 | 0.9364 | 0.0500 | 27 431 | 12 |
+| 5% | uncertainty | adwin_al | 0.9573 | 0.9124 | 0.0517 | 27 431 | 11 |
+| 5% | rare-aware | adwin_al | 0.9687 | 0.9128 | 0.0520 | 27 431 | 12 |
+| 10% | random | adwin_al | 0.9972 | 0.9532 | 0.1000 | 54 863 | 15 |
+| 10% | uncertainty | adwin_al | 0.9990 | 0.9837 | 0.1026 | 54 863 | 11 |
+| 10% | rare-aware | adwin_al | 0.9991 | 0.9729 | 0.1027 | 54 863 | 12 |
+
+Baseline на всех трёх бюджетах имеет одинаковые показатели:
+PR-AUC `0.9741`, F1 `0.8676`, поскольку budget не используется без адаптации.
+В real-data запуске `adwin_al` повысил средний PR-AUC до `0.9935` для random,
+но это нельзя считать доказательством H2 из-за confounded order по `id`.
+
+На данном CSV H3/H4 не воспроизводятся как общие закономерности: при 1% и 5%
+rare-aware хуже random по PR-AUC, а при 10% все adaptive стратегии дают почти
+идеальный PR-AUC. Это согласуется с диагностикой target ordering, а не с
+надёжным выводом о качестве active learning.
+
+Графики real-data запуска:
+
+- [observed_quality_budget.png](../results/creditcard_2023/observed_quality_budget.png)
+- [temporal_quality_budget_5pct.png](../results/creditcard_2023/temporal_quality_budget_5pct.png)
+
+Артефакты:
+
+- [sweep_metrics.csv](../results/creditcard_2023/sweep_metrics.csv)
+- [sweep_batch_metrics.csv](../results/creditcard_2023/sweep_batch_metrics.csv)
+- [paired_wilcoxon.csv](../results/creditcard_2023/paired_wilcoxon.csv)
+
+### Вывод по real-data запуску
+
+Код успешно работает на этом диагностическом CSV, сохраняет порядок строк и
+выполняет prequential evaluation. Однако `creditcard_2023.csv` не используется
+как основной научный датасет из-за target ordering и fraud rate 50%.
+Основным real-data датасетом ниже служит Bank Account Fraud.
+
+## 10. Датасет Bank Account Fraud
+
+Использован датасет `Bank_Account_Fraud_(NeurIPS_2022).csv` из Kaggle
+(`sgpjesus/bank-account-fraud-dataset-neurips-2022`). Для chronological
+ordering применён столбец `month`, для целевой переменной — `fraud_bool`.
+Датасет содержит 1 000 000 строк, fraud rate — `1.1029%`; значения `month`
+идут в возрастающем порядке от 0 до 7.
+
+Экспериментальная конфигурация: [real_bank_account_fraud.yaml](../configs/real_bank_account_fraud.yaml).
+Числовые пропуски заполняются медианами, рассчитанными на warm-up; категориальные
+признаки кодируются по категориям warm-up, а неизвестные последующие категории
+получают отдельное значение. После сортировки `month` исключается из признаков.
+
+### Fraud rate по месяцам
+
+| Month | Samples | Frauds | Fraud rate |
+|---:|---:|---:|---:|
+| 0 | 132 440 | 1 500 | 1.1326% |
+| 1 | 127 620 | 1 198 | 0.9387% |
+| 2 | 136 979 | 1 198 | 0.8746% |
+| 3 | 150 936 | 1 392 | 0.9222% |
+| 4 | 127 691 | 1 452 | 1.1371% |
+| 5 | 119 323 | 1 411 | 1.1825% |
+| 6 | 108 168 | 1 450 | 1.3405% |
+| 7 | 96 843 | 1 428 | 1.4746% |
+
+Изменение fraud rate от `0.8746%` до `1.4746%` указывает на временную
+неоднородность доли положительного класса. Датасет не содержит размеченных
+точек sudden или gradual drift, поэтому наблюдаемое изменение не позволяет
+оценить detection delay или подтвердить тип дрейфа.
+
+## 11. Результаты Bank Account Fraud
+
+Результаты агрегированы по пяти seeds: `42`, `123`, `2026`, `31415`, `271828`.
+Экспериментальная матрица включает три бюджета, три стратегии, три варианта и
+пять seeds:
+
+```text
+1 observed temporal stream × 3 budgets × 3 strategies × 3 variants × 5 seeds
+= 135 runs
+```
+
+Для агрегатов дополнительно рассчитаны non-parametric bootstrap 95% confidence
+intervals (`5000` resamples). Это интервалы неопределённости среднего по пяти
+seed, а не гарантия обобщения на другие датасеты.
+
+### Обновлённые средние `adwin_al`
+
+| Budget | Strategy | PR-AUC | F1 | Recall@budget | ADWIN alarms |
+|---:|---|---:|---:|---:|---:|
+| 1% | random | 0.03364 | 0.08057 | 0.01001 | 15.0 |
+| 1% | uncertainty | 0.03676 | 0.08826 | 0.04596 | 17.0 |
+| 1% | rare-aware | 0.04387 | 0.09810 | 0.10052 | 17.0 |
+| 5% | random | 0.05148 | 0.10081 | 0.05019 | 15.8 |
+| 5% | uncertainty | 0.05664 | 0.11673 | 0.20382 | 16.6 |
+| 5% | rare-aware | 0.06777 | 0.14000 | 0.36856 | 16.8 |
+| 10% | random | 0.06239 | 0.10182 | 0.09904 | 16.8 |
+| 10% | uncertainty | 0.07088 | 0.12678 | 0.34548 | 16.6 |
+| 10% | rare-aware | 0.08223 | 0.15264 | 0.55091 | 16.8 |
+
+Baseline and `adwin` remained identical in the main matrix because both receive
+zero post-warm-up acquired labels:
+
+```text
+baseline/adwin PR-AUC: 0.11026 ± 0.00142
+95% bootstrap CI:      [0.10913, 0.11139]
+```
+
+For the strongest operational configuration, rare-aware with 10% budget:
+
+```text
+PR-AUC:          0.08223
+Recall@budget:   0.55091
+```
+
+For rare-aware with 5% budget, the bootstrap PR-AUC interval was
+`[0.06653, 0.06901]`, and the recall interval was `[0.36169, 0.37518]`.
+The complete table is available in
+[bootstrap_ci.csv](../results/bank_account_fraud/bootstrap_ci.csv).
+
+### Month-level evaluation
+
+Batch metrics were mapped to the dominant observed `month` of each chronological
+batch. At 5% budget and `adwin_al`, rare-aware had the following mean batch
+PR-AUC by month:
+
+| Month | Random | Uncertainty | Rare-aware |
+|---:|---:|---:|---:|
+| 0 | 0.11346 | 0.11346 | 0.11346 |
+| 1 | 0.03262 | 0.02465 | 0.07108 |
+| 2 | 0.04571 | 0.05406 | 0.06681 |
+| 3 | 0.05631 | 0.06597 | 0.08645 |
+| 4 | 0.06894 | 0.08805 | 0.10613 |
+| 5 | 0.07683 | 0.07721 | 0.10704 |
+| 6 | 0.07036 | 0.08063 | 0.09964 |
+| 7 | 0.08806 | 0.10655 | 0.14158 |
+
+This month-level table is descriptive because batches can straddle adjacent
+months; it does not replace a row-level month-partitioned evaluation. The full
+generated table is
+[monthly_metrics.csv](../results/bank_account_fraud/monthly_metrics.csv).
+
+### Categorical-feature ablation
+
+To estimate the contribution of one-hot categorical features, a matched
+numeric-only ablation was run with rare-aware, 5% budget, and the same five
+seeds:
+
+[real_bank_account_fraud_numeric_only.yaml](../configs/real_bank_account_fraud_numeric_only.yaml)
+
+| Features | Variant | PR-AUC | F1 | Recall@budget |
+|---|---|---:|---:|---:|
+| Numeric + categorical | baseline | 0.11026 | 0.07419 | 0.00000 |
+| Numeric + categorical | adwin_al | 0.06777 | 0.14000 | 0.36856 |
+| Numeric only | baseline | 0.08981 | 0.06602 | 0.00000 |
+| Numeric only | adwin_al | 0.05429 | 0.11583 | 0.31083 |
+
+В этом matched сценарии категориальные признаки улучшили и baseline PR-AUC,
+и adaptive recall. Это подтверждает, что one-hot preprocessing приносит
+измеримый вклад, а наблюдаемое улучшение нельзя приписывать только active
+learning.
+
+### Обновлённый статус гипотез
+
+- **H1:** на real data не тестируется как sudden vs gradual, но temporal
+  heterogeneity подтверждена month-level fraud-rate table.
+- **H2:** частично подтверждена: `adwin_al` лучше baseline по F1 и recall, но
+  хуже по overall PR-AUC.
+- **H3:** частично подтверждена: uncertainty лучше random по recall и PR-AUC
+  при 5% и 10%, но разница не достигла надёжной статистической значимости.
+- **H4:** наиболее устойчивый результат real-data эксперимента: rare-aware
+  превосходит uncertainty по PR-AUC и recall при всех бюджетах.
+- **H5:** не подтверждена: в данном потоке преимущество rare-aware по recall
+  увеличивается с budget.
+
+При пяти paired seed Wilcoxon comparisons всё ещё не дают `p < 0.05`. Это
+ожидаемо для малого числа независимых повторов и не должно интерпретироваться
+как доказательство отсутствия эффекта.
+
+### Финальные артефакты
+
+- [bootstrap_ci.csv](../results/bank_account_fraud/bootstrap_ci.csv)
+- [monthly_metrics.csv](../results/bank_account_fraud/monthly_metrics.csv)
+- [numeric-only sweep_metrics.csv](../results/bank_account_fraud_numeric_only/sweep_metrics.csv)
+- [numeric-only bootstrap_ci.csv](../results/bank_account_fraud_numeric_only/bootstrap_ci.csv)
+- [final observed_quality_budget.png](../results/bank_account_fraud/observed_quality_budget.png)
+- [final temporal_quality_budget_5pct.png](../results/bank_account_fraud/temporal_quality_budget_5pct.png)
+
+## 12. IEEE-CIS Fraud Detection: pilot benchmark
+
+IEEE-CIS добавлен как отдельный real-data benchmark с более высокой
+размерностью признаков и fraud rate около 3.5%.
+
+### Данные и preprocessing
+
+Использовался только
+`data/ieee-cis-fraud/train_transaction.csv`:
+
+- 590 540 транзакций;
+- 20 663 fraud;
+- fraud rate: **3.4990%**;
+- `TransactionDT` монотонен и используется только для chronological ordering;
+- `TransactionID` удалён как идентификатор;
+- категориальные признаки в pilot отключены;
+- пропуски заменяются train-only статистиками;
+- числовые признаки стандартизируются по mean/std, рассчитанным только на
+  warm-up window;
+- строки не перемешиваются.
+
+Ключевая временная неоднородность уже видна в квартилях `TransactionDT`:
+
+| Time quartile | Rows | Fraud | Fraud rate |
+|---|---:|---:|---:|
+| Q1 | 147 635 | 3 888 | 2.6335% |
+| Q2 | 147 635 | 6 006 | 4.0681% |
+| Q3 | 147 635 | 5 669 | 3.8399% |
+| Q4 | 147 635 | 5 100 | 3.4545% |
+
+Это является observed temporal heterogeneity, но не размеченной ground-truth
+точкой concept drift.
+
+### Pilot design
+
+Полный 81-run sweep оказался слишком дорогим для текущей реализации на
+Windows: исходная Logistic Regression длительно оптимизировалась на
+высокоразмерном потоке, а результаты сохранялись только после завершения
+всего sweep. Для проверяемого pilot использована более быстрая
+`SGDClassifier(loss="log_loss")` с той же class-weight и prequential
+семантикой.
+
+Матрица pilot:
+
+```text
+1 budget × 3 strategies × 3 variants × 1 seed = 9 runs
+budget = 5%, seed = 42
+```
+
+Это pilot evidence, а не статистически подтверждённая многосемпловая оценка.
+
+### Pilot results
+
+| Strategy | Variant | PR-AUC | F1 | Recall@budget | Labels |
+|---|---|---:|---:|---:|---:|
+| random | baseline | 0.18824 | 0.16401 | 0.00000 | 0 |
+| random | adwin | 0.18824 | 0.16401 | 0.00000 | 0 |
+| random | adwin_al | 0.09019 | 0.14849 | 0.04784 | 24 527 |
+| uncertainty | baseline | 0.18824 | 0.16401 | 0.00000 | 0 |
+| uncertainty | adwin | 0.18824 | 0.16401 | 0.00000 | 0 |
+| uncertainty | adwin_al | 0.06572 | 0.11627 | 0.04138 | 24 527 |
+| rare-aware | baseline | 0.18824 | 0.16401 | 0.00000 | 0 |
+| rare-aware | adwin | 0.18824 | 0.16401 | 0.00000 | 0 |
+| rare-aware | adwin_al | 0.15362 | 0.23578 | 0.24180 | 24 527 |
+
+На этом pilot rare-aware существенно превосходит uncertainty и random по
+`F1` и `recall@budget`:
+
+```text
+rare-aware recall@budget: 0.24180
+uncertainty recall@budget: 0.04138
+random recall@budget:      0.04784
+```
+
+При этом baseline имеет более высокий overall PR-AUC, чем все adaptive
+variants. Это повторяет trade-off, наблюдавшийся на Bank Account Fraud:
+targeted labeling может улучшать обнаружение положительного класса и F1, но
+ухудшать глобальное ranking quality.
+
+ADWIN с `input_signal="score"` подал alarms на каждом post-warm-up batch
+(`10` alarms в каждом adaptive run). Поскольку IEEE-CIS не содержит
+размеченных drift points, эти alarms нельзя интерпретировать как
+подтверждённые false alarms или как корректно измеренную detection delay.
+
+### Статус гипотез на IEEE-CIS pilot
+
+- **H1:** не проверена строго: temporal heterogeneity наблюдается, но нет
+  controlled sudden/gradual drift labels.
+- **H2:** частично поддержана по F1 и recall, но не по PR-AUC.
+- **H3:** на одном seed не подтверждена: uncertainty не превзошла random по
+  recall или PR-AUC.
+- **H4:** получила предварительную поддержку: rare-aware превзошла uncertainty
+  по F1, recall и PR-AUC при бюджете 5%.
+- **H5:** на одном бюджете не проверяется.
+
+### Ограничения pilot
+
+Результаты IEEE-CIS пока нельзя объединять с основными таблицами как
+полноценную статистическую репликацию: использован один seed, один budget и
+`SGDClassifier`, тогда как Bank Account Fraud sweep использовал другой
+масштаб и другой estimator. Для окончательной публикационной версии следует
+повторить IEEE-CIS pilot минимум на 5 seed и добавить ablation:
+
+1. numeric-only против categorical encoding;
+2. `isFraud`-independent preprocessing;
+3. сравнение SGD с LightGBM на уменьшенном matched subset;
+4. временные batch/quarter metrics;
+5. effect size и bootstrap CI по seed.
+
+Артефакты pilot:
+
+- [real_ieee_cis_pilot.yaml](../configs/real_ieee_cis_pilot.yaml)
+- [sweep_metrics.csv](../results/ieee_cis_pilot/sweep_metrics.csv)
+- [sweep_batch_metrics.csv](../results/ieee_cis_pilot/sweep_batch_metrics.csv)
+- [sweep_summary.csv](../results/ieee_cis_pilot/sweep_summary.csv)
+- [best_configurations.csv](../results/ieee_cis_pilot/best_configurations.csv)
+
+## 13. IEEE-CIS: сравнение моделей
+
+Чтобы проверить, не является ли низкий PR-AUC следствием слишком простой
+линейной модели, тот же pilot был повторён с
+`HistGradientBoostingClassifier`. Сравнение использует одинаковые dataset,
+budget (5%), seed (`42`) и 9-run matrix.
+
+| Model | Variant | Strategy | PR-AUC | F1 | Recall@budget |
+|---|---|---|---:|---:|---:|
+| SGD | baseline | any | 0.18824 | 0.16401 | 0.00000 |
+| HistGBDT | baseline | any | **0.45590** | **0.30108** | 0.00000 |
+| SGD | adwin_al | random | 0.09019 | 0.14849 | 0.04784 |
+| HistGBDT | adwin_al | random | **0.35904** | **0.35463** | 0.04784 |
+| SGD | adwin_al | uncertainty | 0.06572 | 0.11627 | 0.04138 |
+| HistGBDT | adwin_al | uncertainty | **0.28492** | **0.27828** | **0.12755** |
+| SGD | adwin_al | rare-aware | 0.15362 | 0.23578 | 0.24180 |
+| HistGBDT | adwin_al | rare-aware | **0.39575** | **0.37445** | **0.45531** |
+
+Нелинейная модель повысила baseline PR-AUC с `0.18824` до `0.45590`, а
+rare-aware adaptive recall с `0.24180` до `0.45531`. Поэтому низкий результат
+SGD был в значительной степени связан с ограниченной выразительностью линейной
+модели, а не только с дисбалансом.
+
+При этом adaptive variant всё ещё уступает static baseline по overall PR-AUC:
+
+```text
+HistGBDT baseline PR-AUC:       0.45590
+HistGBDT rare-aware PR-AUC:     0.39575
+HistGBDT rare-aware F1:         0.37445
+HistGBDT rare-aware recall:     0.45531
+```
+
+Это ещё раз показывает, что в данной постановке ranking quality и recall при
+ограниченном бюджете оптимизируют разные operational objectives.
+
+### Обновлённая интерпретация
+
+- **H3:** pilot с SGD не поддержал H3, но HistGBDT также не дал преимущества
+  uncertainty над random по recall (`0.12755` против `0.04784`), поэтому
+  вывод о H3 остаётся отрицательным для этого запуска.
+- **H4:** получил более сильную предварительную поддержку: rare-aware
+  превзошла uncertainty по PR-AUC (`0.39575` против `0.28492`), F1
+  (`0.37445` против `0.27828`) и recall (`0.45531` против `0.12755`).
+- **H2:** остаётся частично подтверждённой: adaptive rare-aware улучшает F1 и
+  recall относительно baseline threshold behavior, но не overall PR-AUC.
+
+Это сравнение основано на одном seed и одном budget. Для финального вывода
+нужно повторить HistGBDT как минимум на пяти seed.
+
+Артефакты HistGBDT pilot:
+
+- [sweep_config.yaml](../results/ieee_cis_pilot_gbdt/sweep_config.yaml)
+- [sweep_metrics.csv](../results/ieee_cis_pilot_gbdt/sweep_metrics.csv)
+- [sweep_batch_metrics.csv](../results/ieee_cis_pilot_gbdt/sweep_batch_metrics.csv)
+- [sweep_summary.csv](../results/ieee_cis_pilot_gbdt/sweep_summary.csv)
+
+## 14. Разведочные эксперименты с XGBoost и LightGBM
+
+В отдельном XGBoost pilot проверялись prior-only признаки по `card1` и
+`addr1`:
+
+- число предыдущих транзакций сущности;
+- средняя сумма предыдущих транзакций сущности.
+
+Для каждой транзакции вычислялись число предыдущих операций и средняя сумма
+для сущности; в агрегаты включались только записи с индексами меньше текущего.
+Эти результаты не включены в количественное сравнение моделей: пилоты
+использовали разные наборы признаков и не образуют matched ablation.
+
+LightGBM завершался нативной ошибкой `access violation` при установке labels,
+поэтому сравнимых метрик для этой модели нет.
+
+## 15. IEEE-CIS: matched сравнение HistGBDT и XGBoost
+
+Предыдущие pilot-конфигурации отличались набором признаков и threshold
+strategy, поэтому их прямое сравнение моделей было некорректным. Для
+исправленного эксперимента использованы одинаковые полные numeric features,
+предобработка без категориального кодирования и масштабирования, balanced
+sample weights, threshold с warm-up validation, batch size 50 000 и seeds
+`42`, `123`, `2026`. Behavioral features отключены для обеих моделей.
+Fraud rate потока — `3.499%`.
+
+Каждая модель выполнила 27 запусков: три стратегии × три варианта × три seed.
+Все 54 запуска завершились успешно. Таблица показывает mean ± std по трём
+paired seeds.
+
+| Variant / strategy | HistGBDT PR-AUC | XGBoost PR-AUC | HistGBDT recall@5% | XGBoost recall@5% |
+|---|---:|---:|---:|---:|
+| baseline | 0.45998 ± 0.00359 | 0.44963 ± 0.00114 | 0 | 0 |
+| adwin_al / random | 0.36037 ± 0.00988 | 0.35463 ± 0.01093 | 0.05049 ± 0.00250 | 0.05049 ± 0.00250 |
+| adwin_al / uncertainty | 0.29411 ± 0.00931 | 0.28667 ± 0.00935 | 0.13057 ± 0.00278 | 0.12087 ± 0.00480 |
+| adwin_al / rare-aware | 0.36263 ± 0.05664 | 0.37436 ± 0.02237 | 0.43918 ± 0.02214 | 0.44131 ± 0.01436 |
+
+На baseline HistGBDT имеет больший средний PR-AUC на `0.01035`, при этом
+различие незначимо по paired Wilcoxon (`p=0.25`, `n=3`). В adaptive
+rare-aware варианте XGBoost имеет немного больший recall@5%. При трёх seed тест
+имеет низкую мощность, поэтому это пилотная оценка, а не подтверждение
+превосходства одной модели.
+
+### Подбор гиперпараметров и проверка на отложенной части потока
+
+Кандидаты сравнивались только на первом 100 000-строчном warm-up окне:
+первые 50 000 строк использовались для обучения, следующие 50 000 — для
+validation. Preprocessing fit выполнялся на train-части; post-warm-up данные
+не участвовали в выборе параметров. Выбор делался по validation PR-AUC.
+
+| Model | Parameters | Validation PR-AUC | Validation F1 |
+|---|---|---:|---:|
+| HistGBDT | `max_iter=150`, `max_leaf_nodes=31` | **0.49408** | 0.49694 |
+| HistGBDT | `max_iter=100`, `max_leaf_nodes=31` | 0.48793 | 0.49157 |
+| HistGBDT | `max_iter=100`, `max_leaf_nodes=63` | 0.48078 | 0.49729 |
+| XGBoost | `n_estimators=200`, `max_depth=4` | **0.47459** | 0.48285 |
+| XGBoost | `n_estimators=200`, `max_depth=6` | 0.46422 | 0.47792 |
+| XGBoost | `n_estimators=100`, `max_depth=6` | 0.45352 | 0.45513 |
+
+Победившие настройки затем проверены на post-warm-up потоке для трёх seed:
+
+| Model | Parameters | Post-warm-up PR-AUC |
+|---|---|---:|
+| HistGBDT | `max_iter=150`, `max_leaf_nodes=31` | **0.46208 ± 0.00091** |
+| XGBoost | `n_estimators=200`, `max_depth=4` | 0.45054 ± 0.00115 |
+
+Подбор немного повысил baseline PR-AUC относительно default matched
+конфигурации для обеих моделей, но при трёх seed эффект незначим. Параметры
+подбирались по validation seed `42`, поэтому независимая проверка на большем
+числе seed и периоде остаётся необходимой.
+
+Для воспроизведения подбора:
+
+```powershell
+python scripts/tune_ieee_models.py `
+  --config configs/real_ieee_cis_pilot_gbdt.yaml `
+  --output results/ieee_model_tuning_validation.csv `
+  --seed 42
+
+python -m afd.run --config configs/real_ieee_cis_pilot_gbdt.yaml --sweep
+python -m afd.run --config configs/real_ieee_cis_pilot_xgb.yaml --sweep
+python -m afd.run --config configs/real_ieee_cis_tuned_gbdt.yaml --sweep
+python -m afd.run --config configs/real_ieee_cis_tuned_xgb.yaml --sweep
+```
+
+Артефакты matched-сравнения и tuned baseline:
+
+- [HistGBDT matched metrics](../results/ieee_cis_pilot_gbdt_matched_3seed/sweep_metrics.csv)
+- [XGBoost matched metrics](../results/ieee_cis_pilot_xgb_matched_3seed/sweep_metrics.csv)
+- [Warm-up tuning metrics](../results/ieee_model_tuning_validation.csv)
+- [Tuned HistGBDT metrics](../results/ieee_cis_tuned_hist_gbdt_3seed/sweep_metrics.csv)
+- [Tuned XGBoost metrics](../results/ieee_cis_tuned_xgboost_3seed/sweep_metrics.csv)
+
+### LightGBM
+
+Повторный isolated baseline запуск на numeric subset завершился ошибкой native
+библиотеки во время установки labels: `OSError: exception: access violation
+reading 0x0000000000000000` внутри `LGBM_DatasetSetField`. Метрики LightGBM не
+получены и модель не включена в сравнение; результат не интерпретируется как
+качество алгоритма.
+
+## 16. Synthetic robustness check: HistGBDT
+
+Чтобы проверить, зависят ли выводы synthetic эксперимента от модели, выполнена
+та же факторная матрица с HistGradientBoosting:
+
+```text
+2 drift types × 3 budgets × 3 strategies × 3 variants × 10 seeds
+= 540 runs
+```
+
+Все 540 запусков завершились успешно. Поток, seeds, batch size, warm-up,
+бюджеты, стратегии и варианты совпадают с Logistic-экспериментом. HistGBDT
+использовал `class_weight=balanced`, `max_iter=100`, `learning_rate=0.05` и
+`max_leaf_nodes=31`. Конфигурация:
+[report_experiment_10seed_histgbdt.yaml](../configs/report_experiment_10seed_histgbdt.yaml).
+
+### Phase-aligned baseline и H1
+
+На HistGBDT baseline также резко деградирует в установившейся фазе. Среднее
+падение составляет `0.1776` для обоих типов дрейфа; paired сравнение падений
+по десяти seeds не выявило различия: sudden минус gradual `-0.00012`,
+bootstrap 95% CI `[-0.00073, 0.00047]`, Wilcoxon `p=0.8457`. Вместе с
+Logistic результатом это поддерживает вывод, что baseline теряет качество,
+но не подтверждает более сильное воздействие sudden drift.
+
+### Адаптация, recovery и detector
+
+| Drift | Δ PR-AUC: adwin_al − baseline (95% CI) | Holm p | Δ recall@budget (95% CI) | Holm p |
+|---|---:|---:|---:|---:|
+| Sudden | +0.0031 `[-0.0007, 0.0066]` | 0.3203 | +0.0893 `[0.0850, 0.0933]` | 0.0078 |
+| Gradual | +0.0003 `[-0.0036, 0.0040]` | 0.8457 | +0.0895 `[0.0821, 0.0961]` | 0.0078 |
+
+Разницы усреднены по budget/strategy на каждом seed; тесты парные по seed.
+Bootstrap CI рассчитаны по десяти seed, Holm-коррекция применена к четырём
+проверкам `adwin_al` против baseline. Для HistGBDT evidence поддерживает рост
+recall, но не рост overall PR-AUC. Средний budget на один запуск не является
+постоянным в этой агрегации; фактические бюджеты — 100, 500 и 1 000 labels.
+
+| Drift | ADWIN detection | Delay, batches* | Mean false alarms | Recovery к 95% pre-drift PR-AUC |
+|---|---:|---:|---:|---:|
+| Sudden | 38/90 | 2.66 | 3.92 | 34/90; mean 4.91 |
+| Gradual | 39/90 | 3.90 | 3.71 | 36/90; mean 5.25 |
+
+`*` Delay усреднён только по запускам, в которых зафиксирована detection;
+он отсчитывается от известной ground-truth точки drift. Recovery также
+усреднён только среди достигших порога запусков. Эти условные средние не
+означают, что detector или recovery успешны во всех runs.
+
+### Парное сравнение моделей
+
+HistGBDT сравнивался с Logistic по совпадающим drift/budget/strategy/variant и
+seed. Для каждой комбинации сначала усреднялись настройки на seed, затем
+сравнивались десять paired seeds. В таблице приведён результат `adwin_al`;
+Holm-коррекция выполнена по 12 сравнениям (2 metrics × 2 drift types × 3
+variants).
+
+| Drift | Δ PR-AUC: HistGBDT − Logistic (95% CI) | Holm p | Δ recall@budget (95% CI) | Holm p |
+|---|---:|---:|---:|---:|
+| Sudden | -0.0215 `[-0.0270, -0.0155]` | 0.0234 | -0.0181 `[-0.0332, -0.0017]` | 0.3711 |
+| Gradual | -0.0202 `[-0.0250, -0.0148]` | 0.0234 | -0.0091 `[-0.0258, 0.0089]` | 1.0000 |
+
+На этой synthetic-конфигурации HistGBDT не улучшил результат относительно
+Logistic: в `adwin_al` его overall PR-AUC ниже после Holm-коррекции, а
+различия recall после коррекции незначимы. Это сравнение двух конкретных
+настроек на одном генераторе, а не общий рейтинг семейств моделей.
+
+### Проверка H2–H5 на HistGBDT
+
+- **H2 — частично поддержана:** при фиксированных бюджетах `adwin_al`
+  увеличивает recall относительно baseline, но улучшение PR-AUC не подтверждено.
+  Recovery достигается только в 34–36 из 90 запусков для каждого drift type.
+  Сравнение не доказывает, что качество восстановлено с меньшим числом labels,
+  чем у альтернативы: baseline labels не запрашивает, а адаптивные варианты
+  сравниваются при заданных бюджетах.
+- **H3 — частично поддержана только по recall при больших бюджетах:**
+  uncertainty дала более высокий средний recall, чем random, во всех шести
+  drift/budget сочетаниях; при 10% различие значимо после Holm-коррекции
+  внутри 12 тестов H3 (`p_adj=0.0234` для каждого drift type). Общего
+  преимущества по PR-AUC нет.
+- **H4 — не подтверждена статистически:** rare-aware выше uncertainty по
+  среднему recall при бюджетах 5% и 10%, но не при 1%; ни одно из 12
+  сравнений PR-AUC/recall не остаётся значимым после Holm-коррекции.
+- **H5 — не подтверждена:** по среднему recall преимущество rare-aware над
+  random растёт, а не уменьшается с бюджетом. Для sudden разницы составляют
+  `0.0061`, `0.0217`, `0.1653` при 1%, 5%, 10%; для gradual — `0.0069`,
+  `0.0244`, `0.1493`. Это описательный тренд, не отдельный тест тренда.
+
+Стратегические различия на HistGBDT не отменяют модельную зависимость
+результатов: при небольших бюджетах преимущество rare-aware непоследовательно,
+а рост recall не сопровождается устойчивым ростом PR-AUC.
+
+Артефакты и воспроизведение:
+
+- [sweep_metrics.csv](../results/practice_report_10seed_histgbdt/sweep_metrics.csv)
+- [sweep_batch_metrics.csv](../results/practice_report_10seed_histgbdt/sweep_batch_metrics.csv)
+- [sweep_summary.csv](../results/practice_report_10seed_histgbdt/sweep_summary.csv)
+- [paired_wilcoxon.csv](../results/practice_report_10seed_histgbdt/paired_wilcoxon.csv)
+- [model_comparison_paired.csv](../results/practice_report_10seed_histgbdt/model_comparison_paired.csv)
+- [sudden_quality_budget.png](../results/practice_report_10seed_histgbdt/sudden_quality_budget.png)
+- [gradual_quality_budget.png](../results/practice_report_10seed_histgbdt/gradual_quality_budget.png)
+- [temporal_quality_budget_5pct.png](../results/practice_report_10seed_histgbdt/temporal_quality_budget_5pct.png)
+
+```powershell
+.\.venv\Scripts\python.exe -m afd.run `
+  --config configs\report_experiment_10seed_histgbdt.yaml --sweep
+
+.\.venv\Scripts\python.exe scripts\analyze_sweep.py `
+  --results results\practice_report_10seed_histgbdt
+
+.\.venv\Scripts\python.exe scripts\plot_sweep_report.py `
+  --results results\practice_report_10seed_histgbdt
+```
