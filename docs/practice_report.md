@@ -801,9 +801,14 @@ reading 0x0000000000000000` внутри `LGBM_DatasetSetField`. Метрики 
 На HistGBDT baseline также резко деградирует в установившейся фазе. Среднее
 падение составляет `0.1776` для обоих типов дрейфа; paired сравнение падений
 по десяти seeds не выявило различия: sudden минус gradual `-0.00012`,
-bootstrap 95% CI `[-0.00073, 0.00047]`, Wilcoxon `p=0.8457`. Вместе с
+bootstrap 95% CI `[-0.00073, 0.00044]`, Wilcoxon `p=0.8457`. Вместе с
 Logistic результатом это поддерживает вывод, что baseline теряет качество,
-но не подтверждает более сильное воздействие sudden drift.
+но не подтверждает более сильное воздействие sudden drift. Числа фаз,
+detector/recovery и H5-тренда ниже рассчитаны
+[analyze_paired_models.py](../scripts/analyze_paired_models.py) и сохранены в
+[baseline_phase_aligned.csv](../results/practice_report_10seed_histgbdt/baseline_phase_aligned.csv),
+[detector_recovery.csv](../results/practice_report_10seed_histgbdt/detector_recovery.csv) и
+[budget_trend.csv](../results/practice_report_10seed_histgbdt/budget_trend.csv).
 
 ### Адаптация, recovery и detector
 
@@ -814,7 +819,8 @@ Logistic результатом это поддерживает вывод, чт
 
 Разницы усреднены по budget/strategy на каждом seed; тесты парные по seed.
 Bootstrap CI рассчитаны по десяти seed, Holm-коррекция применена к четырём
-проверкам `adwin_al` против baseline. Для HistGBDT evidence поддерживает рост
+проверкам `adwin_al` против baseline; это отдельное семейство от 12
+межмодельных сравнений ниже. Для HistGBDT evidence поддерживает рост
 recall, но не рост overall PR-AUC. Средний budget на один запуск не является
 постоянным в этой агрегации; фактические бюджеты — 100, 500 и 1 000 labels.
 
@@ -882,6 +888,9 @@ Logistic: в `adwin_al` его overall PR-AUC ниже после Holm-корр�
 - [model_comparison_paired.csv](../results/practice_report_10seed_histgbdt/model_comparison_paired.csv)
 - [adaptation_holm.csv](../results/practice_report_10seed_histgbdt/adaptation_holm.csv)
 - [strategy_holm.csv](../results/practice_report_10seed_histgbdt/strategy_holm.csv)
+- [baseline_phase_aligned.csv](../results/practice_report_10seed_histgbdt/baseline_phase_aligned.csv)
+- [detector_recovery.csv](../results/practice_report_10seed_histgbdt/detector_recovery.csv)
+- [budget_trend.csv](../results/practice_report_10seed_histgbdt/budget_trend.csv)
 - [sudden_quality_budget.png](../results/practice_report_10seed_histgbdt/sudden_quality_budget.png)
 - [gradual_quality_budget.png](../results/practice_report_10seed_histgbdt/gradual_quality_budget.png)
 - [temporal_quality_budget_5pct.png](../results/practice_report_10seed_histgbdt/temporal_quality_budget_5pct.png)

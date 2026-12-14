@@ -12,9 +12,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from analyze_paired_models import (  # noqa: E402
     bootstrap_mean_ci,
+    budget_trend,
+    detector_recovery,
     holm,
     paired_deltas,
     per_seed_means,
+    phase_aligned_baseline,
     wilcoxon_p,
 )
 
@@ -78,3 +81,76 @@ def test_bootstrap_empty_input_returns_nan() -> None:
 
     assert np.isnan(low)
     assert np.isnan(high)
+
+
+def test_phase_aligned_baseline_uses_phase_cutoffs() -> None:
+    rows = [
+        {
+            "variant": "baseline",
+            "drift_type": "sudden",
+            "seed": "1",
+            "batch_index": str(batch),
+            "n_samples": "10",
+            "n_fraud": "1",
+            "pr_auc": "0.5" if batch < 12 else "0.1",
+        }
+        for batch in range(16)
+    ]
+
+    result = phase_aligned_baseline(rows, np.random.default_rng(0), 10)
+    sudden = result[0]
+
+    assert sudden["pre_pr_auc_mean"] == pytest.approx(0.5)
+    assert sudden["post_pr_auc_mean"] == pytest.approx(0.1)
+    assert sudden["drop_mean"] == pytest.approx(0.4)
+
+
+def test_detector_recovery_counts_conditional_runs() -> None:
+    rows = [
+        {
+            "variant": "adwin_al",
+            "drift_type": "sudden",
+            "recovery_time_batches": "[2]",
+            "detection_delay_batches": "[1]",
+            "false_alarm_count": "1",
+        },
+        {
+            "variant": "adwin_al",
+            "drift_type": "sudden",
+            "recovery_time_batches": "[]",
+            "detection_delay_batches": "[null]",
+            "false_alarm_count": "3",
+        },
+    ]
+
+    result = detector_recovery(rows, "test")[0]
+
+    assert result["n_runs"] == 2
+    assert result["recovery_runs"] == 1
+    assert result["recovery_mean_batches"] == pytest.approx(2.0)
+    assert result["detection_runs"] == 1
+    assert result["false_alarm_mean"] == pytest.approx(2.0)
+
+
+def test_budget_trend_delta_uses_rare_aware_minus_random() -> None:
+    rows = [
+        {
+            "variant": "adwin_al",
+            "drift_type": "sudden",
+            "budget_fraction": "0.05",
+            "strategy": "random",
+            "recall_at_budget_overall": "0.1",
+        },
+        {
+            "variant": "adwin_al",
+            "drift_type": "sudden",
+            "budget_fraction": "0.05",
+            "strategy": "rare_aware",
+            "recall_at_budget_overall": "0.4",
+        },
+    ]
+
+    result = budget_trend(rows)
+
+    row = next(item for item in result if item["budget_fraction"] == "0.05")
+    assert row["delta_rare_aware_minus_random"] == pytest.approx(0.3)
