@@ -447,7 +447,7 @@ PR-AUC by month:
 |---:|---:|---:|---:|
 | 0 | 0.11346 | 0.11346 | 0.11346 |
 | 1 | 0.03262 | 0.02465 | 0.07108 |
-| 2 | 0.04571 | 0.05406 | 0.06681 |
+| 2 | 0.04570 | 0.05406 | 0.06681 |
 | 3 | 0.05631 | 0.06597 | 0.08645 |
 | 4 | 0.06894 | 0.08805 | 0.10613 |
 | 5 | 0.07683 | 0.07721 | 0.10704 |
@@ -486,7 +486,8 @@ learning.
 - **H2:** частично подтверждена: `adwin_al` лучше baseline по F1 и recall, но
   хуже по overall PR-AUC.
 - **H3:** частично подтверждена: uncertainty лучше random по recall и PR-AUC
-  при 5% и 10%, но разница не достигла надёжной статистической значимости.
+  на всех трёх бюджетах, но разница не достигла надёжной статистической
+  значимости при пяти seed.
 - **H4:** наиболее устойчивый результат real-data эксперимента: rare-aware
   превосходит uncertainty по PR-AUC и recall при всех бюджетах.
 - **H5:** не подтверждена: в данном потоке преимущество rare-aware по recall
@@ -833,12 +834,14 @@ HistGBDT сравнивался с Logistic по совпадающим drift/bu
 seed. Для каждой комбинации сначала усреднялись настройки на seed, затем
 сравнивались десять paired seeds. В таблице приведён результат `adwin_al`;
 Holm-коррекция выполнена по 12 сравнениям (2 metrics × 2 drift types × 3
-variants).
+variants). Средние разницы и bootstrap 95% CI (5000 resamples, seed 2026)
+рассчитаны скриптом
+[analyze_paired_models.py](../scripts/analyze_paired_models.py).
 
 | Drift | Δ PR-AUC: HistGBDT − Logistic (95% CI) | Holm p | Δ recall@budget (95% CI) | Holm p |
 |---|---:|---:|---:|---:|
-| Sudden | -0.0215 `[-0.0270, -0.0155]` | 0.0234 | -0.0181 `[-0.0332, -0.0017]` | 0.3711 |
-| Gradual | -0.0202 `[-0.0250, -0.0148]` | 0.0234 | -0.0091 `[-0.0258, 0.0089]` | 1.0000 |
+| Sudden | -0.0215 `[-0.0270, -0.0155]` | 0.0234 | -0.0181 `[-0.0336, -0.0018]` | 0.3711 |
+| Gradual | -0.0202 `[-0.0248, -0.0150]` | 0.0234 | -0.0091 `[-0.0267, 0.0089]` | 1.0000 |
 
 На этой synthetic-конфигурации HistGBDT не улучшил результат относительно
 Logistic: в `adwin_al` его overall PR-AUC ниже после Holm-коррекции, а
@@ -877,6 +880,8 @@ Logistic: в `adwin_al` его overall PR-AUC ниже после Holm-корр�
 - [sweep_summary.csv](../results/practice_report_10seed_histgbdt/sweep_summary.csv)
 - [paired_wilcoxon.csv](../results/practice_report_10seed_histgbdt/paired_wilcoxon.csv)
 - [model_comparison_paired.csv](../results/practice_report_10seed_histgbdt/model_comparison_paired.csv)
+- [adaptation_holm.csv](../results/practice_report_10seed_histgbdt/adaptation_holm.csv)
+- [strategy_holm.csv](../results/practice_report_10seed_histgbdt/strategy_holm.csv)
 - [sudden_quality_budget.png](../results/practice_report_10seed_histgbdt/sudden_quality_budget.png)
 - [gradual_quality_budget.png](../results/practice_report_10seed_histgbdt/gradual_quality_budget.png)
 - [temporal_quality_budget_5pct.png](../results/practice_report_10seed_histgbdt/temporal_quality_budget_5pct.png)
@@ -890,4 +895,38 @@ Logistic: в `adwin_al` его overall PR-AUC ниже после Holm-корр�
 
 .\.venv\Scripts\python.exe scripts\plot_sweep_report.py `
   --results results\practice_report_10seed_histgbdt
+
+.\.venv\Scripts\python.exe scripts\analyze_paired_models.py `
+  --logistic results\practice_report_10seed `
+  --histgbdt results\practice_report_10seed_histgbdt
 ```
+
+## 17. Приоритетные улучшения
+
+Пункты ниже требуют перезапуска экспериментов и поэтому не меняют числа
+текущего отчёта.
+
+1. **Изолировать вклад ADWIN.** Вариант `adwin` без active learning не получает
+   меток и совпадает с baseline, а в `adwin_al` модель переобучается на метках
+   каждого батча. Добавить варианты `al_only` (AL без детектора) и
+   `detector_fixed` (детектор при фиксированном отборе) или скользящее окно
+   меток, затем повторить матрицу.
+2. **Исправить учёт ложных тревог.** Сейчас запоздавшее срабатывание
+   одновременно считается detection с задержкой и false alarm. Нужен допуск
+   или окно после ground-truth точки, после чего пересчитать §6 и §16.
+3. **Выполнить сравнение методов дисбаланса.** Матрица
+   `class_weight: none / balanced / manual` (cost-sensitive) с PR-AUC, F1 и
+   recall — пункт 4 плана практики.
+4. **Добавить второй детектор.** DDM или Page-Hinkley и сравнение с ADWIN по
+   detection delay, false alarms и recovery — пункт 5 плана практики.
+5. **Разделить concept drift и prior shift.** Калибровать bias генератора
+   отдельно для каждой концепции либо добавить контрольный поток только со
+   сменой prevalence.
+6. **Унифицировать статистику и пороги.** Тест тренда для H5, Holm-коррекция
+   для Logistic-сравнений, единая стратегия выбора threshold на прошлых данных
+   для synthetic, BAF и IEEE-CIS.
+7. **Добавить EDA-артефакт и список источников.** Ноутбук или
+   `docs/eda.md` для пункта 2 плана; библиография в
+   `docs/stage0_literature_and_metrics.md`.
+8. **Закрепить окружение.** Разрешить конфликт `numpy==1.26.4` и Python 3.13,
+   добавить `libomp` в инструкцию для macOS, CI с `pytest` на чистой среде.
