@@ -129,6 +129,10 @@ def recovery_time(
     The pre-drift reference is the mean PR-AUC over batches before ``drift_batch``.
     Returns the number of post-drift batches until the first batch where
     ``pr_auc >= level * pre_drift``, or None if never recovered.
+
+    Отсчёт идёт от батча дрейфа, поэтому на сглаженной кривой порог может быть
+    выполнен ещё до появления провала. Для потока v2 используется
+    ``recovery_time_from_drop``.
     """
     series = np.asarray(pr_auc_series, dtype=float)
     pre = series[:drift_batch]
@@ -144,19 +148,63 @@ def recovery_time(
     return None
 
 
-def detection_delay(detected_batches: list[int], ground_truth: list[int]) -> list[float | None]:
+def recovery_time_from_drop(
+    pr_auc_series: list[float] | np.ndarray,
+    drift_batch: int,
+    *,
+    level: float = 0.95,
+    pre_window: int = 8,
+) -> tuple[int | None, bool]:
+    """Recovery после зарегистрированного провала.
+
+    Reference — медиана последних ``pre_window`` преддрейфовых значений:
+    среднее по шумной batch-кривой сдвигается выбросами. Провал фиксируется
+    первым post-drift batch ниже ``level * reference``, время считается от
+    него: ``0`` означает восстановление к следующему батчу после провала, а не
+    отсутствие провала. Возвращает ``(recovery, degraded)``; при
+    ``degraded=False`` провала не было и recovery не определён.
+    """
+    series = np.asarray(pr_auc_series, dtype=float)
+    pre = series[:drift_batch]
+    pre = pre[~np.isnan(pre)]
+    if pre.size == 0:
+        return None, False
+    reference = float(np.median(pre[-pre_window:]))
+    if reference <= 0:
+        return None, False
+    target = level * reference
+    post = series[drift_batch:]
+    drop_index: int | None = None
+    for index, value in enumerate(post):
+        if not np.isnan(value) and value < target:
+            drop_index = index
+            break
+    if drop_index is None:
+        return None, False
+    for offset, value in enumerate(post[drop_index:], start=1):
+        if not np.isnan(value) and value >= target:
+            return offset - 1, True
+    return None, True
+
+
+def detection_delay(
+    detected_batches: list[int],
+    ground_truth: list[int],
+    tolerance: int = 0,
+) -> list[float | None]:
     """Detection delay для каждой ground-truth drift point.
 
-    For each ground-truth point, finds the first detected alarm at or after it
-    and returns ``alarm_batch - drift_batch``. Returns None if no alarm follows.
+    Тревога в пределах ``tolerance`` до точки дрейфа тоже считается детекцией
+    (delay 0): иначе она одновременно попадает в false-alarm tolerance и не
+    попадает в detection. Returns None if no alarm follows.
     """
     delays: list[float | None] = []
     alarms = sorted(detected_batches)
     for gt in ground_truth:
         delay: float | None = None
         for a in alarms:
-            if a >= gt:
-                delay = float(a - gt)
+            if a >= gt - tolerance:
+                delay = float(max(0, a - gt))
                 break
         delays.append(delay)
     return delays
@@ -167,15 +215,33 @@ def false_alarm_count(
     ground_truth: list[int],
     tolerance: int = 0,
 ) -> int:
-    """Число alarms, не совпавших с ground-truth drift point.
+    """Число тревог до первого drift point вне tolerance.
 
-    An alarm matches a drift point if ``|alarm - gt| <= tolerance``.
+    Повторные срабатывания после дрейфа ложными не считаются: для них есть
+    ``retrigger_count``. Если точек дрейфа нет (реальные данные), ложными
+    считаются все тревоги.
     """
-    count = 0
-    for a in alarms:
-        if not any(abs(a - gt) <= tolerance for gt in ground_truth):
-            count += 1
-    return count
+    if not ground_truth:
+        return len(alarms)
+    first = min(ground_truth)
+    return sum(1 for alarm in alarms if alarm < first - tolerance)
+
+
+def retrigger_count(
+    alarms: list[int],
+    ground_truth: list[int],
+    tolerance: int = 0,
+) -> int:
+    """Повторные тревоги после дрейфа, не совпавшие с drift point."""
+    if not ground_truth:
+        return 0
+    first = min(ground_truth)
+    return sum(
+        1
+        for alarm in alarms
+        if alarm > first + tolerance
+        and not any(abs(alarm - gt) <= tolerance for gt in ground_truth)
+    )
 
 
 def labels_spent_series(

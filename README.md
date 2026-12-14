@@ -34,8 +34,10 @@ adaptive-fraud-detection/
 │   ├── experiment.yaml                # основной синтетический эксперимент
 │   ├── report_experiment.yaml         # конфигурация факторного отчётного прогона
 │   ├── report_experiment_10seed.yaml  # расширенный прогон для отчёта
-│   ├── report_experiment_v2_*.yaml    # прогон с al_only / ph_al и окном меток
+│   ├── report_experiment_v2_*.yaml    # прогон с al_only / recent_only / ph_al
+│   ├── pilot_v2_histgbdt.yaml         # пилот v2 перед матрицей
 │   ├── prevalence_control_v2.yaml     # контроль постоянной доли фрода
+│   ├── strategy_extension_v2_histgbdt.yaml  # добор seeds для H3/H4
 │   ├── imbalance_ablation_v2.yaml     # сравнение class_weight
 │   ├── detector_comparison_v2_*.yaml  # сравнение ADWIN и Page-Hinkley
 │   └── real_*.yaml                    # реальные датасеты и модельные пилоты
@@ -115,6 +117,20 @@ python -m afd.run --config configs/experiment.yaml
 ```powershell
 python -m afd.run --config configs/report_experiment_10seed.yaml --sweep
 ```
+
+Порядок перезапуска v2 (пилот, матрица, контроль prevalence, добор seeds,
+BAF) — в [docs/v2_design_and_runbook.md](docs/v2_design_and_runbook.md).
+
+Запуски sweep независимы, поэтому их можно считать в несколько процессов:
+
+```powershell
+python -m afd.run --config configs/report_experiment_10seed.yaml --sweep --workers 4
+```
+
+Число воркеров влияет только на время: порядок строк и значения в артефактах
+совпадают с последовательным прогоном. Sweep нужно запускать файлом
+(`python -m afd.run`), а не из ноутбука: пул процессов не стартует, если точку
+входа нельзя импортировать.
 
 Sweep сохраняет каждый успешный запуск сразу в
 `sweep_checkpoint.jsonl`, а агрегаты — в `sweep_metrics.csv` и

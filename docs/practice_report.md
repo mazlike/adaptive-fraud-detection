@@ -187,10 +187,13 @@ gradual drift. Paired Wilcoxon по средним каждого seed дал `p
 множественные сравнения.
 
 В `50/90` sudden и `52/90` gradual комбинаций `adwin_al` достигла порога
-recovery в 95% от pre-drift PR-AUC; среди достигших среднее время составило
-`4.2` и `4.0` batches. Для gradual `t0` отмечает начало интерполяции, поэтому
-нулевое время не обязательно означает восстановление после завершения дрейфа.
-`adwin` без active learning не получает labels и совпадает с baseline.
+recovery в 95% от pre-drift PR-AUC — это 56% и 58% запусков. Медиана
+восстановления по Kaplan-Meier с цензурированием на 12 батчей составила `8.0`
+при обоих типах дрейфа; условное среднее по восстановившимся (`4.2` и `4.0`)
+остаётся заниженным, потому что не учитывает запуски без восстановления. Для
+gradual `t0` отмечает начало интерполяции, поэтому нулевое время не обязательно
+означает восстановление после завершения дрейфа. `adwin` без active learning не
+получает labels и совпадает с baseline.
 
 Статус: **частично подтверждена**: средние PR-AUC и recall улучшились, но
 эффект зависит от настройки, а recovery при gradual drift требует осторожной
@@ -217,14 +220,26 @@ Rare-aware превосходила uncertainty по recall в среднем д
 Статус: **частично подтверждена для recall**, но не для PR-AUC. Pairwise
 `p`-значения не скорректированы на множественные сравнения.
 
-### H5 — не подтверждена на статистически достаточном уровне
+### H5 — опровергнута: преимущество растёт с бюджетом
 
-Преимущество rare-aware по recall над random увеличивалось с бюджетом:
-`0.0118` → `0.0714` → `0.2668` при sudden и `0.0195` → `0.0570` → `0.2199`
-при gradual drift.
+H5 предполагала, что преимущество active learning над случайным выбором
+сжимается с ростом бюджета. Наблюдается обратный эффект: разница rare-aware
+минус random по recall растёт —
 
-Статус: **не подтверждена в проверенных synthetic условиях**; для recall
-наблюдается противоположный тренд.
+- Logistic: `0.0118` → `0.0714` → `0.2668` при sudden и `0.0195` → `0.0570`
+  → `0.2199` при gradual;
+- HistGBDT: `0.0061` → `0.0217` → `0.1653` при sudden и `0.0069` → `0.0244`
+  → `0.1493` при gradual.
+
+Page's L внутри seed (10 seeds × 3 бюджета, упорядоченная альтернатива)
+подтверждает рост: `z=3.80`, односторонний `p=7.2e-5` для sudden и `z=3.24`,
+`p=5.9e-4` для gradual на Logistic; `z=4.02`, `p=2.8e-5` и `z=3.80`,
+`p=7.2e-5` на HistGBDT. Односторонний `p` в направлении H5 при этом близок к
+единице.
+
+Статус: **опровергнута в проверенных synthetic условиях**: тренд значим в
+противоположную сторону. Ограничение — три бюджета, поэтому проверяется
+монотонность, а не форма кривой.
 
 ### Сводная матрица гипотез
 
@@ -234,7 +249,7 @@ Rare-aware превосходила uncertainty по recall в среднем д
 | **H2** | Частично: PR-AUC и recall выросли | Частично: recall вырос, overall PR-AUC нет | Частично: F1 и recall лучше baseline, PR-AUC хуже | Частично: F1 и recall, не PR-AUC |
 | **H3** | Не подтверждена: uncertainty не лучше random по PR-AUC | Частично: recall выше при 10%, PR-AUC нет | Частично: recall и PR-AUC выше, значимость не достигнута | Не подтверждена на одном seed |
 | **H4** | Частично: recall да, PR-AUC нет | Не подтверждена статистически | Подтверждена: самый устойчивый real-data результат | Предварительная поддержка |
-| **H5** | Не подтверждена: тренд обратный | Не подтверждена: тренд обратный | Не подтверждена | Не проверялась: один бюджет |
+| **H5** | Опровергнута: рост преимущества значим (Page's L) | Опровергнута: то же | Не подтверждена | Не проверялась: один бюджет |
 
 «Подтверждена» означает значимость после коррекции на множественные сравнения
 там, где она применялась; иначе статус остаётся частичным. Источники — §5,
@@ -874,10 +889,11 @@ Logistic: в `adwin_al` его overall PR-AUC ниже после Holm-корр�
 
 - **H2 — частично поддержана:** при фиксированных бюджетах `adwin_al`
   увеличивает recall относительно baseline, но улучшение PR-AUC не подтверждено.
-  Recovery достигается только в 34–36 из 90 запусков для каждого drift type.
-  Сравнение не доказывает, что качество восстановлено с меньшим числом labels,
-  чем у альтернативы: baseline labels не запрашивает, а адаптивные варианты
-  сравниваются при заданных бюджетах.
+  Recovery достигается в 34–36 из 90 запусков для каждого drift type (38–40%),
+  медиана по Kaplan-Meier — `4.9` и `5.3` батча. Сравнение не доказывает, что
+  качество восстановлено с меньшим числом labels, чем у альтернативы: baseline
+  labels не запрашивает, а адаптивные варианты сравниваются при заданных
+  бюджетах.
 - **H3 — частично поддержана только по recall при больших бюджетах:**
   uncertainty дала более высокий средний recall, чем random, во всех шести
   drift/budget сочетаниях; при 10% различие значимо после Holm-коррекции
@@ -886,10 +902,12 @@ Logistic: в `adwin_al` его overall PR-AUC ниже после Holm-корр�
 - **H4 — не подтверждена статистически:** rare-aware выше uncertainty по
   среднему recall при бюджетах 5% и 10%, но не при 1%; ни одно из 12
   сравнений PR-AUC/recall не остаётся значимым после Holm-коррекции.
-- **H5 — не подтверждена:** по среднему recall преимущество rare-aware над
+- **H5 — опровергнута:** по среднему recall преимущество rare-aware над
   random растёт, а не уменьшается с бюджетом. Для sudden разницы составляют
   `0.0061`, `0.0217`, `0.1653` при 1%, 5%, 10%; для gradual — `0.0069`,
-  `0.0244`, `0.1493`. Это описательный тренд, не отдельный тест тренда.
+  `0.0244`, `0.1493`. Page's L внутри seed даёт `z=4.02`, `p=2.8e-5` для
+  sudden и `z=3.80`, `p=7.2e-5` для gradual: тренд значим в противоположную
+  H5 сторону.
 
 Стратегические различия на HistGBDT не отменяют модельную зависимость
 результатов: при небольших бюджетах преимущество rare-aware непоследовательно,
@@ -907,6 +925,8 @@ Logistic: в `adwin_al` его overall PR-AUC ниже после Holm-корр�
 - [baseline_phase_aligned.csv](../results/practice_report_10seed_histgbdt/baseline_phase_aligned.csv)
 - [detector_recovery.csv](../results/practice_report_10seed_histgbdt/detector_recovery.csv)
 - [budget_trend.csv](../results/practice_report_10seed_histgbdt/budget_trend.csv)
+- [budget_trend_test_histgbdt.csv](../results/practice_report_10seed_histgbdt/budget_trend_test_histgbdt.csv)
+- [budget_trend_test_logistic.csv](../results/practice_report_10seed_histgbdt/budget_trend_test_logistic.csv)
 - [sudden_quality_budget.png](../results/practice_report_10seed_histgbdt/sudden_quality_budget.png)
 - [gradual_quality_budget.png](../results/practice_report_10seed_histgbdt/gradual_quality_budget.png)
 - [temporal_quality_budget_5pct.png](../results/practice_report_10seed_histgbdt/temporal_quality_budget_5pct.png)
@@ -971,7 +991,7 @@ rare-aware, бюджет 5%, seeds `42`, `123`, `2026`, оба типа дрей
 - [imbalance_ablation_v2.yaml](../configs/imbalance_ablation_v2.yaml)
 
 ```powershell
-python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep
+python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep --workers 4
 python scripts/analyze_imbalance.py --results results/v2_imbalance_ablation
 ```
 
@@ -1051,8 +1071,8 @@ Alarm — доля runs, где детектор вообще сработал; 
 - [detector_comparison_v2_histgbdt.yaml](../configs/detector_comparison_v2_histgbdt.yaml)
 
 ```powershell
-python -m afd.run --config configs/detector_comparison_v2_logistic.yaml --sweep
-python -m afd.run --config configs/detector_comparison_v2_histgbdt.yaml --sweep
+python -m afd.run --config configs/detector_comparison_v2_logistic.yaml --sweep --workers 4
+python -m afd.run --config configs/detector_comparison_v2_histgbdt.yaml --sweep --workers 4
 python scripts/analyze_detectors.py
 ```
 
@@ -1068,39 +1088,58 @@ python scripts/analyze_detectors.py
 | Улучшение | Где | Значение в v2-конфигах |
 |---|---|---|
 | AL без детектора | вариант `al_only` | контроль H2 с тем же бюджетом меток |
+| Окно без детектора | вариант `recent_only` | окно 300, обновление каждым батчем |
 | Второй детектор | `PageHinkleyDetector`, вариант `ph_al` | score signal, `threshold=5` |
 | Калибровка детекторов для матрицы | `detector.delta`, `page_hinkley.threshold` | `0.05` и `5`, warmup 10 |
 | Короткое окно drift-retrain | `detector.retrain_window` | 300 (было 2500) |
-| Скользящее окно меток | `simulator.update_window_samples` | 2500 samples |
+| Дедупликация baseline | `_sweep_cases` + репликация строк | −320 запусков в матрице |
+| H2 и абляция окна по бюджетам | `--adaptation-by-budget` | семейства Holm на каждый бюджет, primary 10% |
+| Поток для валидных false alarms | `dataset.n_samples`, `t0`, `width` | 20 000 строк, дрейф на батче 20 |
+| Добор seeds для H3/H4 | `configs/strategy_extension_v2_histgbdt.yaml` | 30 запусков |
+| BAF с validation threshold | `configs/real_bank_account_fraud_v2.yaml` | 35 запусков, окна 10 000 / 2 500 |
+| Окно меток | `simulator.update_window_samples` | 2500: при бюджетах 1–10% не скользит, а накапливается |
 | Допуск ложных тревог | `evaluation.false_alarm_tolerance_batches` | 1 батч |
 | Recovery по rolling-кривой | `evaluation.recovery_metric` | `rolling` (среднее batch PR-AUC) |
-| Recovery с цензурированием | `scripts/analyze_paired_models.py` | `recovery_rate` и медиана Kaplan-Meier |
+| Recovery только после провала | `evaluation.recovery_definition` | `drop_registered`: reference — медиана, отсчёт от провала |
+| Recovery с цензурированием | `scripts/analyze_paired_models.py` | `degraded_rate`, условный `recovery_rate`, медиана Kaplan-Meier |
+| Постдрейфовые семейства H2–H4 | `--post-phase` | `H2_post`, `H3_post`, `H4_post` из batch-строк |
+| Ложные тревоги до дрейфа | `false_alarm_count` + `retrigger_count` | повторные тревоги после дрейфа не считаются ложными |
+| Гиперпараметры HistGBDT | `BaselineModel._build_model` | `n_estimators`/`learning_rate` реально передаются |
 | Порог по прошлым данным | `evaluation.threshold_strategy` | `validation_f1` |
 | F1-порог в error-сигнале детектора | `_update_detector` берёт `f1_threshold` | — |
-| Контроль prior shift | `dataset.prevalence: constant` | 4 варианта, 10 seeds, 240 запусков |
-| Тест тренда H5 | `page_l_test` | Page's L по бюджетам, 2 теста |
-| Пилот перед матрицей | `configs/pilot_v2_histgbdt.yaml` | 48 запусков |
+| Контроль prior shift | `dataset.prevalence: constant` | 5 вариантов, 10 seeds, 260 запусков |
+| Тест тренда H5 | `page_l_test` | Page's L по бюджетам, применён к §§3–16 и к v2 |
+| Пилот перед матрицей | `configs/pilot_v2_histgbdt.yaml` | 54 запуска |
 | Сравнение дисбаланса | `class_weights` + `scripts/analyze_imbalance.py` | выполнено, §17 |
 | Сравнение детекторов | `scripts/analyze_detectors.py` | выполнено, §18 |
 | Ленивый импорт LightGBM | `baseline.py` ловит `OSError` | — |
+| Параллельный sweep | `--workers N` | 4 воркера: 3,5x, артефакты побайтово те же |
 
 Команды перезапуска:
 
 ```powershell
-python -m afd.run --config configs/pilot_v2_histgbdt.yaml --sweep
-python -m afd.run --config configs/report_experiment_v2_logistic.yaml --sweep
-python -m afd.run --config configs/report_experiment_v2_histgbdt.yaml --sweep
-python -m afd.run --config configs/prevalence_control_v2.yaml --sweep
+python -m afd.run --config configs/pilot_v2_histgbdt.yaml --sweep --workers 4
+python -m afd.run --config configs/report_experiment_v2_logistic.yaml --sweep --workers 4
+python -m afd.run --config configs/report_experiment_v2_histgbdt.yaml --sweep --workers 4
+python -m afd.run --config configs/prevalence_control_v2.yaml --sweep --workers 4
+python -m afd.run --config configs/strategy_extension_v2_histgbdt.yaml --sweep --workers 4
+python -m afd.run --config configs/real_bank_account_fraud_v2.yaml --sweep --workers 2
+python scripts/analyze_sweep.py --results results/bank_account_fraud_v2
 python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep
 python -m afd.run --config configs/detector_comparison_v2_logistic.yaml --sweep
 python -m afd.run --config configs/detector_comparison_v2_histgbdt.yaml --sweep
-python scripts/analyze_paired_models.py --logistic results/v2_practice_logistic --histgbdt results/v2_practice_histgbdt --output results/v2_practice_histgbdt
+python scripts/analyze_paired_models.py --logistic results/v2_practice_logistic --histgbdt results/v2_practice_histgbdt --output results/v2_practice_histgbdt --drift-batch 20 --drift-width-batches 4 --recovery-horizon 20 --adaptation-by-budget --post-phase --comparisons-by-budget --strategy-extension results/v2_strategy_extension_histgbdt
 ```
 
 Основная матрица — 2 модели × 2 типа дрейфа × 3 бюджета × 3 стратегии ×
-4 варианта × 10 seeds = 1440 запусков, плюс 240 запусков контроля prevalence
-и 48 запусков пилота. `scripts/analyze_paired_models.py` уже сравнивает
-`al_only` и `ph_al`, считает recovery с цензурированием и тест тренда H5;
+5 вариантов × 10 seeds = 1800 запусков, из них 320 — дубликаты baseline,
+которые не пересчитываются: фактически 1480 запусков. Плюс 260 запусков
+контроля prevalence, 54 пилота, 30 добора seeds и 35 на BAF.
+`scripts/analyze_paired_models.py` сравнивает `al_only`, `recent_only`,
+`adwin_al` и `ph_al`, разделяет H2 и абляцию окна и считает их отдельно по
+бюджетам (при 1% окно 300 не заполняется, поэтому варианты совпадают по
+построению), добавляет семейства по постдрейфовой фазе (основной endpoint),
+считает recovery только после зарегистрированного провала и тест тренда H5;
 семейства Holm зафиксированы в
 [v2_design_and_runbook.md](v2_design_and_runbook.md).
 
@@ -1110,10 +1149,13 @@ python scripts/analyze_paired_models.py --logistic results/v2_practice_logistic 
    детектором при фиксированном отборе меток — нет. Пороги для матрицы
    зафиксированы по §18 (`ADWIN delta=0.05`, PH `threshold=5`, warmup 10),
    но на других генераторах их придётся калибровать заново.
-2. **Тест тренда для H5.** Page's L реализован и применится к v2-матрице.
-   Статус H5 в §5 по-прежнему опирается на описательный тренд §§3–16.
-3. **Real-data пересчёт.** BAF и IEEE-CIS не перезапускались с rolling
-   recovery и validation threshold; их числа относятся к прежнему дизайну.
+2. **Тест тренда для H5.** Page's L применён к §§3–16: на обеих моделях и обоих
+   типах дрейфа преимущество значимо растёт с бюджетом, поэтому H5
+   опровергнута. На v2-матрице тест пересчитается автоматически.
+3. **Real-data пересчёт.** Для BAF подготовлен `real_bank_account_fraud_v2.yaml`
+   с `threshold_strategy: validation_f1` и согласованными окнами (обновление
+   10 000 меток, retrain по тревоге 2 500), но прогон не выполнен. IEEE-CIS
+   остаётся на прежнем дизайне: там мало повторов и нет точки дрейфа.
 4. **Ограничения старых чисел.** Запоздавшее срабатывание в §6 и §16 всё ещё
    считается одновременно detection и false alarm, пока v2-матрица не заменена.
    Новый допуск `false_alarm_tolerance_batches` снимает ложную тревогу, но
@@ -1122,9 +1164,12 @@ python scripts/analyze_paired_models.py --logistic results/v2_practice_logistic 
 5. **Пропуски обновлений на малом бюджете.** Если окно меток попадает на один
    класс, `BaselineModel.fit` пропускает обновление без счётчика. Для бюджета 1%
    это стоит отслеживать отдельной метрикой.
-6. **Малый бюджет и окно 300.** При бюджете 1% доступных меток меньше окна,
-   поэтому `adwin_al` и `ph_al` сближаются с `al_only`. Вывод по H2 на 1%
-   следует читать вместе с `recovery_rate`, а не как проверку окна.
+6. **Малый бюджет и окно 300.** При бюджете 1% доступно 180 меток — меньше
+   окна 300, поэтому `al_only`, `recent_only`, `adwin_al` и `ph_al` дают одну
+   и ту же модель, а тревоги меняют только счётчики. Поэтому H2 и абляция окна
+   считаются отдельно по бюджетам, основная ячейка — 10%, по 1% вывод не
+   делается; 240 запусков detector-вариантов при 1% остаются в матрице ради
+   полного факторного плана.
 
 Разведочный анализ данных вынесен в [eda.md](eda.md) и воспроизводится
 `scripts/eda_report.py`.

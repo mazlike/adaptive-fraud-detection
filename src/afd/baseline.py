@@ -156,8 +156,8 @@ class BaselineModel:
         if self.model_type == "hist_gbdt":
             gbdt_kwargs = dict(self.kwargs) if include_extra_kwargs else {}
             return HistGradientBoostingClassifier(
-                max_iter=int(gbdt_kwargs.pop("max_iter", 100)),
-                learning_rate=float(gbdt_kwargs.pop("learning_rate", 0.05)),
+                max_iter=int(gbdt_kwargs.pop("max_iter", self.n_estimators)),
+                learning_rate=float(gbdt_kwargs.pop("learning_rate", self.learning_rate)),
                 max_leaf_nodes=int(gbdt_kwargs.pop("max_leaf_nodes", 31)),
                 l2_regularization=float(gbdt_kwargs.pop("l2_regularization", 1.0)),
                 random_state=self.random_state,

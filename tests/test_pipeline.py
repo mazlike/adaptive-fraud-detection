@@ -148,3 +148,21 @@ def test_real_preprocessing_fits_imputation_and_categories_on_warmup() -> None:
         include_categorical=False,
     )
     assert all(not column.startswith("category_") for column in numeric_only.columns)
+
+
+def test_parallel_sweep_matches_sequential_artifacts(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    config["experiment"]["sweep"] = {
+        "drift_types": ["sudden"],
+        "budgets": [0.2],
+        "strategies": ["random"],
+        "variants": ["baseline", "al_only", "ph_al"],
+    }
+    sequential_dir = tmp_path / "sequential"
+    parallel_dir = tmp_path / "parallel"
+
+    run_sweep(config, sequential_dir)
+    run_sweep(config, parallel_dir, workers=2)
+
+    for name in ("sweep_metrics.csv", "sweep_batch_metrics.csv"):
+        assert (sequential_dir / name).read_bytes() == (parallel_dir / name).read_bytes()

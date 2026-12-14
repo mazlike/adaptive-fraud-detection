@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from analyze_paired_models import (  # noqa: E402
+    adaptation_comparison,
     bootstrap_mean_ci,
     budget_trend,
     budget_trend_test,
@@ -21,6 +22,7 @@ from analyze_paired_models import (  # noqa: E402
     paired_deltas,
     per_seed_means,
     phase_aligned_baseline,
+    post_phase_metrics,
     prevalence_comparison,
     wilcoxon_p,
 )
@@ -109,6 +111,115 @@ def test_phase_aligned_baseline_uses_phase_cutoffs() -> None:
     assert sudden["drop_mean"] == pytest.approx(0.4)
 
 
+def test_phase_aligned_baseline_accepts_longer_stream() -> None:
+    rows = [
+        {
+            "variant": "baseline",
+            "drift_type": "gradual",
+            "seed": "1",
+            "batch_index": str(batch),
+            "n_samples": "10",
+            "n_fraud": "1",
+            "pr_auc": "0.5" if batch < 20 else ("0.3" if batch < 24 else "0.1"),
+        }
+        for batch in range(40)
+    ]
+
+    result = phase_aligned_baseline(
+        rows,
+        np.random.default_rng(0),
+        10,
+        drift_batch=20,
+        drift_width_batches=4,
+    )
+    gradual = result[0]
+
+    assert gradual["pre_pr_auc_mean"] == pytest.approx(0.5)
+    assert gradual["post_pr_auc_mean"] == pytest.approx(0.1)
+
+
+def test_adaptation_comparison_separates_window_ablation() -> None:
+    rows = []
+    for variant, base in (("al_only", 0.02), ("recent_only", 0.03), ("adwin_al", 0.04)):
+        for seed in ("1", "2"):
+            rows.append(
+                {
+                    "drift_type": "sudden",
+                    "variant": variant,
+                    "budget_fraction": "0.05",
+                    "strategy": "rare_aware",
+                    "seed": seed,
+                    "pr_auc_overall": str(base + 0.001 * int(seed)),
+                    "recall_at_budget_overall": "0.1",
+                }
+            )
+    for seed in ("1", "2"):
+        rows.append(
+            {
+                "drift_type": "sudden",
+                "variant": "baseline",
+                "budget_fraction": "0.05",
+                "strategy": "rare_aware",
+                "seed": seed,
+                "pr_auc_overall": "0.01",
+                "recall_at_budget_overall": "0.0",
+            }
+        )
+
+    result = adaptation_comparison(rows, np.random.default_rng(0), 10)
+
+    comparisons = {row["comparison"] for row in result}
+    assert comparisons == {"H2", "window_ablation"}
+    pairs = {(row["left"], row["right"]) for row in result}
+    assert ("recent_only", "al_only") in pairs
+    assert ("adwin_al", "recent_only") in pairs
+
+
+def test_adaptation_comparison_per_budget_keeps_zero_cells_separate() -> None:
+    rows = []
+    for budget, window_gain in (("0.01", 0.0), ("0.1", 0.02)):
+        for variant in ("al_only", "recent_only"):
+            for seed in ("1", "2", "3"):
+                rows.append(
+                    {
+                        "drift_type": "sudden",
+                        "variant": variant,
+                        "budget_fraction": budget,
+                        "strategy": "random",
+                        "seed": seed,
+                        "pr_auc_overall": str(
+                            0.05
+                            + 0.001 * int(seed)
+                            + (window_gain if variant == "recent_only" else 0.0)
+                        ),
+                        "recall_at_budget_overall": "0.1",
+                    }
+                )
+
+    pooled = adaptation_comparison(rows, np.random.default_rng(0), 10)
+    per_budget = adaptation_comparison(rows, np.random.default_rng(0), 10, by_budget=True)
+
+    zero_cell = [
+        row
+        for row in per_budget
+        if row["comparison"] == "window_ablation"
+        and row["budget_fraction"] == "0.01"
+        and row["metric"] == "pr_auc_overall"
+    ]
+    effect_cell = [
+        row
+        for row in per_budget
+        if row["comparison"] == "window_ablation"
+        and row["budget_fraction"] == "0.1"
+        and row["metric"] == "pr_auc_overall"
+    ]
+
+    assert zero_cell[0]["mean_delta"] == pytest.approx(0.0)
+    assert effect_cell[0]["mean_delta"] == pytest.approx(0.02)
+    assert {row["budget_fraction"] for row in per_budget} == {"0.01", "0.1"}
+    assert {row["budget_fraction"] for row in pooled} == {"all"}
+
+
 def test_detector_recovery_counts_conditional_runs() -> None:
     rows = [
         {
@@ -137,6 +248,75 @@ def test_detector_recovery_counts_conditional_runs() -> None:
     assert result["recovery_mean_batches"] == pytest.approx(2.0)
     assert result["detection_runs"] == 1
     assert result["false_alarm_mean"] == pytest.approx(2.0)
+
+
+def test_detector_recovery_conditions_rate_on_degraded_runs() -> None:
+    rows = [
+        {
+            "variant": "al_only",
+            "drift_type": "sudden",
+            "budget_fraction": "0.1",
+            "recovery_time_batches": "[2]",
+            "recovery_degraded": "[true]",
+            "detection_delay_batches": "[1]",
+            "false_alarm_count": "0",
+            "retrigger_count": "1",
+        },
+        {
+            "variant": "al_only",
+            "drift_type": "sudden",
+            "budget_fraction": "0.1",
+            "recovery_time_batches": "[null]",
+            "recovery_degraded": "[false]",
+            "detection_delay_batches": "[null]",
+            "false_alarm_count": "2",
+            "retrigger_count": "0",
+        },
+    ]
+
+    pooled = detector_recovery(rows, "test", horizon_batches=12)[0]
+
+    assert pooled["budget_fraction"] == "all"
+    assert pooled["n_runs"] == 2
+    assert pooled["degraded_runs"] == 1
+    assert pooled["degraded_rate"] == pytest.approx(0.5)
+    assert pooled["recovery_rate"] == pytest.approx(1.0)
+    assert pooled["false_alarm_mean"] == pytest.approx(1.0)
+    assert pooled["retrigger_mean"] == pytest.approx(0.5)
+
+
+def test_post_phase_metrics_replicates_baseline_cells() -> None:
+    batch_rows = []
+    for variant, budget, strategy in (
+        ("baseline", "0.01", "random"),
+        ("al_only", "0.05", "rare_aware"),
+        ("al_only", "0.1", "random"),
+    ):
+        for batch in range(6):
+            batch_rows.append(
+                {
+                    "drift_type": "sudden",
+                    "variant": variant,
+                    "seed": "1",
+                    "budget_fraction": budget,
+                    "strategy": strategy,
+                    "batch_index": str(batch),
+                    "pr_auc": "0.5" if batch < 3 else "0.1",
+                    "recall": "0.4" if batch < 3 else "0.2",
+                }
+            )
+
+    rows = post_phase_metrics(batch_rows, drift_batch=3, drift_width_batches=2)
+    baseline = [row for row in rows if row["variant"] == "baseline"]
+    al_only = [row for row in rows if row["variant"] == "al_only"]
+
+    assert {(row["budget_fraction"], row["strategy"]) for row in baseline} == {
+        ("0.01", "random"),
+        ("0.05", "rare_aware"),
+        ("0.1", "random"),
+    }
+    assert all(row["pr_auc_overall"] == pytest.approx(0.1) for row in baseline)
+    assert len(al_only) == 2
 
 
 def test_km_median_censors_unrecovered_runs() -> None:

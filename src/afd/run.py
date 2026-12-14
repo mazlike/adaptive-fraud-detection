@@ -55,6 +55,7 @@ def run_sweep(
     *,
     resume: bool = True,
     progress: bool = False,
+    workers: int = 1,
 ) -> int:
     """Compatibility wrapper над deep experiment runner interface."""
     return ExperimentRunner(
@@ -62,6 +63,7 @@ def run_sweep(
         output_dir,
         resume=resume,
         progress=progress,
+        workers=workers,
     ).run_sweep()
 
 
@@ -79,15 +81,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Отключить progress и ETA",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Число процессов для sweep/seeds (по умолчанию 1 или experiment.workers)",
+    )
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     validate_config(cfg)
 
     output_dir = Path(cfg["experiment"].get("output_dir", "results"))
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "config.yaml").write_text(
-        yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
-    )
+    (output_dir / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     print(f"[afd.run] config loaded: {args.config}", flush=True)
     print(f"[afd.run] experiment: {cfg['experiment']['name']}", flush=True)
 
@@ -96,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         output_dir,
         resume=not args.no_resume,
         progress=not args.no_progress,
+        workers=args.workers if args.workers is not None else int(cfg["experiment"].get("workers", 1)),
     )
     if args.sweep or cfg["experiment"].get("sweep", {}).get("enabled", False):
         return runner.run_sweep()

@@ -2,7 +2,8 @@
 
 Скрипт воспроизводит таблицы раздела 16 отчёта:
 - HistGBDT против Logistic по совпадающим drift/budget/strategy/variant/seed;
-- варианты адаптации (`al_only`, `adwin_al`, `ph_al`) против baseline;
+- варианты адаптации (`al_only`, `recent_only`, `adwin_al`, `ph_al`)
+  против baseline и `al_only`, плюс абляция окна;
 - uncertainty против random (H3) и rare_aware против uncertainty (H4)
   внутри adwin_al по бюджетам;
 - phase-aligned падение baseline, detector/recovery и рост H5 по бюджетам;
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import ast
 import csv
+import json
 from collections import defaultdict
 from pathlib import Path
 
@@ -30,15 +32,20 @@ from scipy.stats import norm, rankdata, wilcoxon
 METRICS = ("pr_auc_overall", "recall_at_budget_overall")
 DRIFTS = ("sudden", "gradual")
 BUDGETS = ("0.01", "0.05", "0.1")
-VARIANTS = ("baseline", "adwin", "al_only", "adwin_al", "ph_al")
-ADAPTATION_PAIRS = (
+VARIANTS = ("baseline", "adwin", "al_only", "recent_only", "adwin_al", "ph_al")
+H2_PAIRS = (
     ("al_only", "baseline"),
     ("adwin_al", "baseline"),
     ("ph_al", "baseline"),
     ("adwin_al", "al_only"),
     ("ph_al", "al_only"),
 )
-RECOVERY_VARIANTS = ("al_only", "adwin_al", "ph_al")
+ABLATION_PAIRS = (
+    ("recent_only", "al_only"),
+    ("adwin_al", "recent_only"),
+    ("ph_al", "recent_only"),
+)
+RECOVERY_VARIANTS = ("al_only", "recent_only", "adwin_al", "ph_al")
 RECOVERY_HORIZON_BATCHES = 12
 
 
@@ -163,32 +170,47 @@ def model_comparison(
     histgbdt: list[dict[str, str]],
     rng: np.random.Generator,
     n_resamples: int,
+    *,
+    budgets: tuple[str, ...] = ("all",),
 ) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for metric in METRICS:
         for drift_type in DRIFTS:
             for variant in VARIANTS:
-                left = per_seed_means(histgbdt, metric, drift_type=drift_type, variant=variant)
-                right = per_seed_means(logistic, metric, drift_type=drift_type, variant=variant)
-                seeds, deltas = paired_deltas(left, right)
-                if not seeds:
-                    continue
-                rows.append(
-                    build_row(
-                        comparison="histgbdt_vs_logistic",
-                        metric=metric,
+                for budget in budgets:
+                    left = per_seed_means(
+                        histgbdt,
+                        metric,
                         drift_type=drift_type,
                         variant=variant,
-                        budget_fraction="all",
-                        left_name="histgbdt",
-                        right_name="logistic",
-                        seeds=seeds,
-                        deltas=deltas,
-                        rng=rng,
-                        n_resamples=n_resamples,
+                        budget_fraction=None if budget == "all" else budget,
                     )
-                )
-    add_holm_by(rows, key=lambda row: row["comparison"])
+                    right = per_seed_means(
+                        logistic,
+                        metric,
+                        drift_type=drift_type,
+                        variant=variant,
+                        budget_fraction=None if budget == "all" else budget,
+                    )
+                    seeds, deltas = paired_deltas(left, right)
+                    if not seeds:
+                        continue
+                    rows.append(
+                        build_row(
+                            comparison="histgbdt_vs_logistic",
+                            metric=metric,
+                            drift_type=drift_type,
+                            variant=variant,
+                            budget_fraction=budget,
+                            left_name="histgbdt",
+                            right_name="logistic",
+                            seeds=seeds,
+                            deltas=deltas,
+                            rng=rng,
+                            n_resamples=n_resamples,
+                        )
+                    )
+    add_holm_by(rows, key=lambda row: (row["comparison"], row["budget_fraction"]))
     for row in rows:
         row["mean_delta_histgbdt_minus_logistic"] = row["mean_delta"]
     return rows
@@ -198,37 +220,66 @@ def adaptation_comparison(
     histgbdt: list[dict[str, str]],
     rng: np.random.Generator,
     n_resamples: int,
+    *,
+    by_budget: bool = False,
+    suffix: str = "",
 ) -> list[dict[str, object]]:
     """H2: варианты адаптации против baseline и против AL без детектора.
 
     Сравнение с `al_only` — это контроль с тем же бюджетом меток: только оно
     показывает, добавляет ли детектор что-то к активному обучению.
+
+    ``by_budget`` считает семейства отдельно по бюджетам. При бюджете 1% окно
+    300 больше всех доступных меток (180 на потоке 20 000 строк), поэтому
+    модели `al_only`, `recent_only`, `adwin_al` и `ph_al` совпадают по
+    построению, и их контрасты не должны разбавлять основное семейство.
+    ``suffix`` отличает семейство постдрейфовой фазы от семейства по всему
+    потоку, чтобы Holm считался внутри них раздельно.
     """
     rows: list[dict[str, object]] = []
-    for metric in METRICS:
-        for drift_type in DRIFTS:
-            for left_name, right_name in ADAPTATION_PAIRS:
-                left = per_seed_means(histgbdt, metric, drift_type=drift_type, variant=left_name)
-                right = per_seed_means(histgbdt, metric, drift_type=drift_type, variant=right_name)
-                seeds, deltas = paired_deltas(left, right)
-                if not seeds:
-                    continue
-                rows.append(
-                    build_row(
-                        comparison="H2",
-                        metric=metric,
-                        drift_type=drift_type,
-                        variant=left_name,
-                        budget_fraction="all",
-                        left_name=left_name,
-                        right_name=right_name,
-                        seeds=seeds,
-                        deltas=deltas,
-                        rng=rng,
-                        n_resamples=n_resamples,
-                    )
-                )
-    add_holm_by(rows, key=lambda row: row["comparison"])
+    families = (
+        ("H2", H2_PAIRS),
+        ("window_ablation", ABLATION_PAIRS),
+    )
+    budgets: tuple[str | None, ...] = BUDGETS if by_budget else (None,)
+    for comparison, pairs in families:
+        for budget in budgets:
+            for metric in METRICS:
+                for drift_type in DRIFTS:
+                    for left_name, right_name in pairs:
+                        left = per_seed_means(
+                            histgbdt,
+                            metric,
+                            drift_type=drift_type,
+                            variant=left_name,
+                            budget_fraction=budget,
+                        )
+                        right = per_seed_means(
+                            histgbdt,
+                            metric,
+                            drift_type=drift_type,
+                            variant=right_name,
+                            budget_fraction=budget,
+                        )
+                        seeds, deltas = paired_deltas(left, right)
+                        if not seeds:
+                            continue
+                        rows.append(
+                            build_row(
+                                comparison=f"{comparison}{suffix}",
+                                metric=metric,
+                                drift_type=drift_type,
+                                variant=left_name,
+                                budget_fraction=budget or "all",
+                                left_name=left_name,
+                                right_name=right_name,
+                                seeds=seeds,
+                                deltas=deltas,
+                                rng=rng,
+                                n_resamples=n_resamples,
+                            )
+                        )
+    add_holm_by(rows, key=lambda row: (row["comparison"], row["budget_fraction"]))
     return rows
 
 
@@ -236,6 +287,8 @@ def strategy_comparison(
     histgbdt: list[dict[str, str]],
     rng: np.random.Generator,
     n_resamples: int,
+    *,
+    suffix: str = "",
 ) -> list[dict[str, object]]:
     """H3 и H4 внутри adwin_al: по два семейства из 12 тестов."""
     rows: list[dict[str, object]] = []
@@ -268,7 +321,7 @@ def strategy_comparison(
                         continue
                     rows.append(
                         build_row(
-                            comparison=family,
+                            comparison=f"{family}{suffix}",
                             metric=metric,
                             drift_type=drift_type,
                             variant="adwin_al",
@@ -291,14 +344,31 @@ def load_batch_metrics(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+def _parse_raw(value: str) -> list[object]:
+    """Разбирает список из CSV: JSON (bool, null) и repr старого формата."""
+    for parser in (json.loads, ast.literal_eval):
+        try:
+            parsed = parser(value)
+        except (TypeError, ValueError, SyntaxError):
+            continue
+        return parsed if isinstance(parsed, list) else []
+    return []
+
+
 def _parse_list(value: str) -> list[float | None]:
-    try:
-        parsed = ast.literal_eval(value)
-    except (SyntaxError, ValueError):
-        return []
-    if not isinstance(parsed, list):
-        return []
-    return [None if item is None else float(item) for item in parsed]
+    return [None if item is None else float(item) for item in _parse_raw(value)]
+
+
+def _mean_metric(rows: list[dict[str, str]], column: str) -> float:
+    values = []
+    for row in rows:
+        try:
+            value = float(row[column])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not np.isnan(value):
+            values.append(value)
+    return float(np.mean(values)) if values else float("nan")
 
 
 def _finite(value: float | None) -> bool:
@@ -309,17 +379,81 @@ def _sd(values: list[float]) -> float:
     return float(np.std(values, ddof=1)) if len(values) > 1 else 0.0
 
 
+def post_phase_metrics(
+    batch_rows: list[dict[str, str]],
+    *,
+    drift_batch: int,
+    drift_width_batches: int,
+) -> list[dict[str, str]]:
+    """Средние метрики постдрейфовой фазы в формате sweep_metrics.
+
+    Постдрейфовая фаза начинается с батча дрейфа для sudden и после перехода
+    gradual. Batch-строки baseline пишутся один раз из-за дедупликации запусков,
+    поэтому его средние реплицируются на все ячейки бюджета и стратегии:
+    от бюджета метрика baseline не зависит.
+    """
+    post_start = {
+        "sudden": drift_batch,
+        "gradual": drift_batch + drift_width_batches,
+    }
+    cells = {
+        (row["drift_type"], row["budget_fraction"], row["strategy"])
+        for row in batch_rows
+    }
+    grouped: dict[tuple[str, str, str, str, str], list[dict[str, str]]] = defaultdict(list)
+    for row in batch_rows:
+        drift = row.get("drift_type")
+        if drift not in post_start:
+            continue
+        if int(row["batch_index"]) < post_start[drift]:
+            continue
+        key = (drift, row["variant"], row["seed"], row["budget_fraction"], row["strategy"])
+        grouped[key].append(row)
+
+    result: list[dict[str, str]] = []
+    for (drift, variant, seed, budget, strategy), rows in grouped.items():
+        cell = [(budget, strategy)]
+        if variant == "baseline":
+            cell = sorted(
+                (cell_budget, cell_strategy)
+                for cell_drift, cell_budget, cell_strategy in cells
+                if cell_drift == drift
+            )
+        for cell_budget, cell_strategy in cell:
+            result.append(
+                {
+                    "drift_type": drift,
+                    "variant": variant,
+                    "seed": seed,
+                    "budget_fraction": cell_budget,
+                    "strategy": cell_strategy,
+                    "status": "success",
+                    "pr_auc_overall": _mean_metric(rows, "pr_auc"),
+                    "recall_at_budget_overall": _mean_metric(rows, "recall"),
+                }
+            )
+    return result
+
+
 def phase_aligned_baseline(
     batch_rows: list[dict[str, str]],
     rng: np.random.Generator,
     n_resamples: int,
+    *,
+    drift_batch: int = 12,
+    drift_width_batches: int = 3,
 ) -> list[dict[str, object]]:
     """Сравнивает установившиеся pre/post-drift фазы baseline.
 
-    Pre-drift — batches < 12. Post-drift начинается с batch 12 для sudden
-    и с batch 15 для gradual, после окончания интерполяции.
+    Pre-drift — batches < ``drift_batch``. Post-drift начинается с
+    ``drift_batch`` для sudden и с ``drift_batch + drift_width_batches`` для
+    gradual, после окончания интерполяции. Значения по умолчанию (12 и 3)
+    воспроизводят поток 12 000 строк; для 20 000 строк — 20 и 4.
     """
-    post_cutoff = {"sudden": 12, "gradual": 15}
+    post_cutoff = {
+        "sudden": drift_batch,
+        "gradual": drift_batch + drift_width_batches,
+    }
     grouped: dict[tuple[str, str], dict[str, object]] = defaultdict(
         lambda: {
             "pre_scores": [],
@@ -341,7 +475,7 @@ def phase_aligned_baseline(
         score = float(row["pr_auc"]) if row["pr_auc"] else float("nan")
         samples = int(row["n_samples"])
         fraud = int(row["n_fraud"])
-        if batch_index < 12:
+        if batch_index < drift_batch:
             bucket["pre_scores"].append(score)
             bucket["pre_samples"] += samples
             bucket["pre_fraud"] += fraud
@@ -451,51 +585,85 @@ def detector_recovery(
     model: str,
     *,
     horizon_batches: int = RECOVERY_HORIZON_BATCHES,
+    by_budget: bool = False,
 ) -> list[dict[str, object]]:
     """Сводка detector и recovery по вариантам адаптации одного семейства.
 
-    ``recovery_rate`` — доля runs, дошедших до порога; ``recovery_median_batches``
-    считается по Kaplan-Meier, где невосстановившиеся runs цензурированы на
-    ``horizon_batches``. Условное среднее оставлено для совместимости, но
-    выводы о времени восстановления опираются на медиану с цензурированием.
+    Строка на вариант × дрейф × бюджет; бюджет ``all`` — пул по бюджетам.
+    ``recovery_rate`` — доля восстановившихся среди runs с зарегистрированным
+    провалом (колонка ``recovery_degraded``). Для CSV прежнего дизайна без этой
+    колонки сохраняется старая семантика: доля runs с непустым recovery, а
+    ``degraded_rate`` равна NaN. KM-медиана считается только по runs с
+    провалом, остальные цензурируются на ``horizon_batches``.
     """
+    has_flag = any("recovery_degraded" in row for row in rows)
+    budgets = sorted({row.get("budget_fraction", "all") for row in rows} - {"all"})
+    if not by_budget:
+        budgets = []
     result: list[dict[str, object]] = []
     for drift in DRIFTS:
         for variant in RECOVERY_VARIANTS:
-            subset = [row for row in rows if row["variant"] == variant and row["drift_type"] == drift]
-            if not subset:
-                continue
-            recovery: list[float] = []
-            times: list[float | None] = []
-            delays: list[float] = []
-            false_alarms: list[float] = []
-            detected = 0
-            for row in subset:
-                recovery_values = [value for value in _parse_list(row["recovery_time_batches"]) if value is not None]
-                first_recovery = recovery_values[0] if recovery_values else None
-                times.append(first_recovery)
-                if first_recovery is not None:
-                    recovery.append(first_recovery)
-                delay_values = [value for value in _parse_list(row["detection_delay_batches"]) if value is not None]
-                if delay_values:
-                    detected += 1
-                    delays.append(delay_values[0])
-                false_alarms.append(float(row["false_alarm_count"]))
-            result.append(
-                {
-                    "model": model,
-                    "drift_type": drift,
-                    "variant": variant,
-                    "n_runs": len(subset),
-                    "recovery_runs": len(recovery),
-                    "recovery_rate": len(recovery) / len(subset),
-                    "recovery_median_batches": km_median(times, horizon=horizon_batches),
-                    "recovery_mean_batches": float(np.mean(recovery)) if recovery else float("nan"),
-                    "detection_runs": detected,
-                    "detection_delay_mean_batches": float(np.mean(delays)) if delays else float("nan"),
-                    "false_alarm_mean": float(np.mean(false_alarms)),
-                }
-            )
+            for budget in ("all", *budgets):
+                subset = [
+                    row
+                    for row in rows
+                    if row["variant"] == variant
+                    and row["drift_type"] == drift
+                    and (budget == "all" or row.get("budget_fraction", "all") == budget)
+                ]
+                if not subset:
+                    continue
+                times: list[float | None] = []
+                degraded_flags: list[bool] = []
+                delays: list[float] = []
+                false_alarms: list[float] = []
+                retriggers: list[float] = []
+                for row in subset:
+                    recovery_values = [value for value in _parse_list(row["recovery_time_batches"]) if value is not None]
+                    first_recovery = recovery_values[0] if recovery_values else None
+                    flags = [bool(item) for item in _parse_raw(row.get("recovery_degraded", ""))]
+                    degraded = flags[0] if flags else first_recovery is not None
+                    times.append(first_recovery)
+                    degraded_flags.append(degraded)
+                    delay_values = [value for value in _parse_list(row["detection_delay_batches"]) if value is not None]
+                    if delay_values:
+                        delays.append(delay_values[0])
+                    false_alarms.append(float(row["false_alarm_count"]))
+                    try:
+                        retriggers.append(float(row.get("retrigger_count", "nan")))
+                    except (TypeError, ValueError):
+                        retriggers.append(float("nan"))
+
+                recovered = sum(1 for value in times if value is not None)
+                degraded_runs = sum(degraded_flags) if has_flag else len(subset)
+                km_times = [
+                    value
+                    for value, degraded in zip(times, degraded_flags)
+                    if degraded or not has_flag
+                ]
+                result.append(
+                    {
+                        "model": model,
+                        "drift_type": drift,
+                        "variant": variant,
+                        "budget_fraction": budget,
+                        "n_runs": len(subset),
+                        "degraded_runs": degraded_runs,
+                        "degraded_rate": degraded_runs / len(subset) if has_flag else float("nan"),
+                        "recovery_runs": recovered,
+                        "recovery_rate": recovered / degraded_runs if degraded_runs else float("nan"),
+                        "recovery_median_batches": km_median(km_times, horizon=horizon_batches),
+                        "recovery_mean_batches": float(np.mean([value for value in times if value is not None]))
+                        if recovered
+                        else float("nan"),
+                        "detection_runs": len(delays),
+                        "detection_delay_mean_batches": float(np.mean(delays)) if delays else float("nan"),
+                        "false_alarm_mean": float(np.mean(false_alarms)),
+                        "retrigger_mean": float(np.mean([value for value in retriggers if not np.isnan(value)]))
+                        if any(not np.isnan(value) for value in retriggers)
+                        else float("nan"),
+                    }
+                )
     return result
 
 
@@ -700,6 +868,39 @@ def main() -> int:
         default=RECOVERY_HORIZON_BATCHES,
         help="число батчей после дрейфа, на котором цензурируется recovery",
     )
+    parser.add_argument(
+        "--drift-batch",
+        type=int,
+        default=12,
+        help="индекс батча, где начинается дрейф (12 для 12 000 строк, 20 для 20 000)",
+    )
+    parser.add_argument(
+        "--drift-width-batches",
+        type=int,
+        default=3,
+        help="длина перехода gradual в батчах (3 для width 1200, 4 для width 2000)",
+    )
+    parser.add_argument(
+        "--post-phase",
+        action="store_true",
+        help="добавить семейства H2-H4 по постдрейфовой фазе (суффикс _post)",
+    )
+    parser.add_argument(
+        "--comparisons-by-budget",
+        action="store_true",
+        help="добавить модельные сравнения и detector/recovery по бюджетам",
+    )
+    parser.add_argument(
+        "--adaptation-by-budget",
+        action="store_true",
+        help="считать H2 и абляцию окна отдельно по бюджетам (v2: 1% нулевой по построению)",
+    )
+    parser.add_argument(
+        "--strategy-extension",
+        type=Path,
+        default=None,
+        help="каталог с добором seeds для H3/H4 (только strategy_holm)",
+    )
     args = parser.parse_args()
 
     logistic = load_metrics(args.logistic)
@@ -709,16 +910,71 @@ def main() -> int:
 
     rng = np.random.default_rng(args.seed)
     model_rows = model_comparison(logistic, histgbdt, rng, args.n_resamples)
-    adaptation_rows = adaptation_comparison(histgbdt, rng, args.n_resamples)
-    strategy_rows = strategy_comparison(histgbdt, rng, args.n_resamples)
-    phase_rows = phase_aligned_baseline(load_batch_metrics(args.histgbdt), rng, args.n_resamples)
-    detector_rows = detector_recovery(logistic, "logistic") + detector_recovery(
+    if args.comparisons_by_budget:
+        model_rows += model_comparison(
+            logistic,
+            histgbdt,
+            np.random.default_rng(args.seed + 101),
+            args.n_resamples,
+            budgets=BUDGETS,
+        )
+    adaptation_rows = adaptation_comparison(
+        histgbdt, rng, args.n_resamples, by_budget=args.adaptation_by_budget
+    )
+    strategy_source = histgbdt
+    if args.strategy_extension and (args.strategy_extension / "sweep_metrics.csv").exists():
+        strategy_source = histgbdt + load_metrics(args.strategy_extension)
+    strategy_rows = strategy_comparison(strategy_source, rng, args.n_resamples)
+    if args.post_phase:
+        post_rng = np.random.default_rng(args.seed + 202)
+        post_rows = post_phase_metrics(
+            load_batch_metrics(args.histgbdt),
+            drift_batch=args.drift_batch,
+            drift_width_batches=args.drift_width_batches,
+        )
+        adaptation_rows += adaptation_comparison(
+            post_rows,
+            post_rng,
+            args.n_resamples,
+            by_budget=args.adaptation_by_budget,
+            suffix="_post",
+        )
+        strategy_post_source = post_rows
+        extension_batches = (
+            args.strategy_extension / "sweep_batch_metrics.csv"
+            if args.strategy_extension
+            else None
+        )
+        if extension_batches is not None and extension_batches.exists():
+            strategy_post_source = post_rows + post_phase_metrics(
+                load_batch_metrics(args.strategy_extension),
+                drift_batch=args.drift_batch,
+                drift_width_batches=args.drift_width_batches,
+            )
+        strategy_rows += strategy_comparison(
+            strategy_post_source, post_rng, args.n_resamples, suffix="_post"
+        )
+    phase_rows = phase_aligned_baseline(
+        load_batch_metrics(args.histgbdt),
+        rng,
+        args.n_resamples,
+        drift_batch=args.drift_batch,
+        drift_width_batches=args.drift_width_batches,
+    )
+    detector_rows = detector_recovery(
+        logistic,
+        "logistic",
+        horizon_batches=args.recovery_horizon,
+        by_budget=args.comparisons_by_budget,
+    ) + detector_recovery(
         histgbdt,
         "histgbdt",
         horizon_batches=args.recovery_horizon,
+        by_budget=args.comparisons_by_budget,
     )
     trend_rows = budget_trend(histgbdt)
     trend_test_rows = budget_trend_test(histgbdt)
+    trend_test_logistic_rows = budget_trend_test(logistic)
     prevalence_rows: list[dict[str, object]] = []
     phase_prevalence_rows: list[dict[str, object]] = []
     if (args.prevalence_control / "sweep_metrics.csv").exists():
@@ -730,7 +986,11 @@ def main() -> int:
         control_batches = args.prevalence_control / "sweep_batch_metrics.csv"
         if control_batches.exists():
             phase_prevalence_rows = phase_aligned_baseline(
-                load_batch_metrics(args.prevalence_control), rng, args.n_resamples
+                load_batch_metrics(args.prevalence_control),
+                rng,
+                args.n_resamples,
+                drift_batch=args.drift_batch,
+                drift_width_batches=args.drift_width_batches,
             )
 
     args.output.mkdir(parents=True, exist_ok=True)
@@ -741,6 +1001,7 @@ def main() -> int:
             "metric",
             "drift_type",
             "variant",
+            "budget_fraction",
             "n_seeds",
             "mean_delta_histgbdt_minus_logistic",
             "sd_delta",
@@ -758,7 +1019,10 @@ def main() -> int:
             "comparison",
             "metric",
             "drift_type",
+            "budget_fraction",
             "variant",
+            "left",
+            "right",
             "n_seeds",
             "mean_delta",
             "sd_delta",
@@ -817,7 +1081,10 @@ def main() -> int:
             "model",
             "drift_type",
             "variant",
+            "budget_fraction",
             "n_runs",
+            "degraded_runs",
+            "degraded_rate",
             "recovery_runs",
             "recovery_rate",
             "recovery_median_batches",
@@ -825,6 +1092,7 @@ def main() -> int:
             "detection_runs",
             "detection_delay_mean_batches",
             "false_alarm_mean",
+            "retrigger_mean",
         ],
     )
     write_csv(
@@ -839,8 +1107,23 @@ def main() -> int:
         ],
     )
     write_csv(
-        args.output / "budget_trend_test.csv",
+        args.output / "budget_trend_test_histgbdt.csv",
         trend_test_rows,
+        [
+            "drift_type",
+            "metric",
+            "n_seeds",
+            "mean_delta_by_budget",
+            "page_l",
+            "page_z",
+            "p_growing",
+            "p_value",
+            "p_holm",
+        ],
+    )
+    write_csv(
+        args.output / "budget_trend_test_logistic.csv",
+        trend_test_logistic_rows,
         [
             "drift_type",
             "metric",
@@ -898,6 +1181,8 @@ def main() -> int:
     print(f"saved analysis to {args.output}")
     if not prevalence_rows:
         print(f"prevalence control not found in {args.prevalence_control}; skipped")
+    if args.strategy_extension and not (args.strategy_extension / "sweep_metrics.csv").exists():
+        print(f"strategy extension not found in {args.strategy_extension}; skipped")
     return 0
 
 
