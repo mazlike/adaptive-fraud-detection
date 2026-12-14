@@ -152,7 +152,9 @@ python -m afd.run --config configs/pilot_v2_histgbdt.yaml --sweep --workers 4
 
 Проверить до большой матрицы:
 
-- в `sweep_metrics.csv` все 54 запуска со `status=success`;
+- в `sweep_metrics.csv` 60 строк при 54 запусках: 48 строк адаптивных
+  вариантов плюс 12 строк baseline (6 запусков, продублированных в обе
+  стратегии), все со `status=success`;
 - детекторы срабатывают: `alarm_batches` непустой в большинстве запусков
   `adwin_al` и `ph_al` при sudden drift;
 - `recovery_time_batches` заполнен хотя бы в части запусков;
@@ -201,13 +203,26 @@ python -m afd.run --config configs/real_bank_account_fraud_v2.yaml --sweep --wor
 нет известной точки дрейфа, поэтому detection delay и recovery там не
 считаются: проверяются PR-AUC, recall и влияние порога `validation_f1`.
 Детекторы на BAF не калибровались — это ограничение, а не результат.
-Окна согласованы с матрицей: батч 50 000 строк при бюджете 5% даёт 2 500
-меток, `update_window_samples: 10000` — это 4 батча меток, `retrain_window:
-2500` — один батч. Тревога даёт более свежую подгонку, чем штатное обновление,
-как и в синтетической матрице.
+
+Окна в матрице и на BAF заданы в метках, а соотношение с данными разное. В
+матрице за 40 батчей при бюджете 5–10% набирается 1 000–2 000 меток, то есть
+`update_window_samples: 2500` не срезает ничего: модель учится на всех
+приобретённых метках. На BAF бюджет 45 000 меток, и окно 10 000 оставляет от
+них четверть. `recent_only` с окном 300 меток в матрице — это 6–12 приёмов
+меток; на BAF 10 000 меток — 4 приёма.
+
+Первое сравнение с матрицей сделано на этих окнах. Проверить, не в них ли
+дело, позволяет отдельный конфиг
+`configs/real_bank_account_fraud_v2_window_scale.yaml`: окно меток 45 000 (весь
+бюджет, как у `al_only` в матрице) и `retrain_window` 30 000 (12 приёмов
+меток, как у `recent_only`). Это проверка чувствительности, запущенная уже
+после того, как стали известны основные числа, поэтому её результат читается
+как отдельный прогон, а не как основной вывод.
 
 ```bash
 python scripts/analyze_sweep.py --results results/bank_account_fraud_v2
+python -m afd.run --config configs/real_bank_account_fraud_v2_window_scale.yaml --sweep --workers 2
+python scripts/analyze_sweep.py --results results/bank_account_fraud_v2_window_scale
 ```
 
 ### Шаг 6. Разбор
