@@ -49,12 +49,12 @@ model:
 detector:
   enabled: true
   type: "adwin"
-  delta: 0.002
+  delta: 0.05
   clock: 32
   input_signal: "score"
-  retrain_window: 2500
+  retrain_window: 300
   cooldown_batches: 3
-  warmup_batches: 4
+  warmup_batches: 10
   min_instances: 30
   threshold: 50.0
   alpha: 0.9999
@@ -62,7 +62,7 @@ detector:
   page_hinkley:
     input_signal: "score"
     delta: 0.005
-    threshold: 20.0
+    threshold: 5.0
     alpha: 0.9999
     mode: "both"
     min_instances: 30

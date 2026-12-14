@@ -1061,19 +1061,25 @@ python scripts/analyze_detectors.py
 Числа §§3–16 получены на прежней конфигурации. Пункты ниже меняют дизайн
 эксперимента, поэтому код и конфиги подготовлены, но матрица 540×2 не
 перезапускалась: старые числа и новые режимы в одном отчёте не смешиваются.
+Порядок перезапуска — в [v2_design_and_runbook.md](v2_design_and_runbook.md).
 
 ### 19.1 Реализовано, требует перезапуска
 
 | Улучшение | Где | Значение в v2-конфигах |
 |---|---|---|
-| AL без детектора | вариант `al_only` | отдельная ячейка матрицы |
-| Второй детектор | `PageHinkleyDetector`, вариант `ph_al` | score signal, `threshold=20` |
+| AL без детектора | вариант `al_only` | контроль H2 с тем же бюджетом меток |
+| Второй детектор | `PageHinkleyDetector`, вариант `ph_al` | score signal, `threshold=5` |
+| Калибровка детекторов для матрицы | `detector.delta`, `page_hinkley.threshold` | `0.05` и `5`, warmup 10 |
+| Короткое окно drift-retrain | `detector.retrain_window` | 300 (было 2500) |
 | Скользящее окно меток | `simulator.update_window_samples` | 2500 samples |
 | Допуск ложных тревог | `evaluation.false_alarm_tolerance_batches` | 1 батч |
 | Recovery по rolling-кривой | `evaluation.recovery_metric` | `rolling` (среднее batch PR-AUC) |
+| Recovery с цензурированием | `scripts/analyze_paired_models.py` | `recovery_rate` и медиана Kaplan-Meier |
 | Порог по прошлым данным | `evaluation.threshold_strategy` | `validation_f1` |
 | F1-порог в error-сигнале детектора | `_update_detector` берёт `f1_threshold` | — |
-| Контроль prior shift | `dataset.prevalence: constant` | отдельный прогон |
+| Контроль prior shift | `dataset.prevalence: constant` | 4 варианта, 10 seeds, 240 запусков |
+| Тест тренда H5 | `page_l_test` | Page's L по бюджетам, 2 теста |
+| Пилот перед матрицей | `configs/pilot_v2_histgbdt.yaml` | 48 запусков |
 | Сравнение дисбаланса | `class_weights` + `scripts/analyze_imbalance.py` | выполнено, §17 |
 | Сравнение детекторов | `scripts/analyze_detectors.py` | выполнено, §18 |
 | Ленивый импорт LightGBM | `baseline.py` ловит `OSError` | — |
@@ -1081,28 +1087,31 @@ python scripts/analyze_detectors.py
 Команды перезапуска:
 
 ```powershell
+python -m afd.run --config configs/pilot_v2_histgbdt.yaml --sweep
 python -m afd.run --config configs/report_experiment_v2_logistic.yaml --sweep
 python -m afd.run --config configs/report_experiment_v2_histgbdt.yaml --sweep
 python -m afd.run --config configs/prevalence_control_v2.yaml --sweep
 python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep
 python -m afd.run --config configs/detector_comparison_v2_logistic.yaml --sweep
 python -m afd.run --config configs/detector_comparison_v2_histgbdt.yaml --sweep
+python scripts/analyze_paired_models.py --logistic results/v2_practice_logistic --histgbdt results/v2_practice_histgbdt --output results/v2_practice_histgbdt
 ```
 
 Основная матрица — 2 модели × 2 типа дрейфа × 3 бюджета × 3 стратегии ×
-4 варианта × 10 seeds = 1440 запусков, плюс два контрольных прогона.
-После прогона `scripts/analyze_paired_models.py` нужно расширить на `al_only`
-и `ph_al`, чтобы §16 пересчитывался автоматически.
+4 варианта × 10 seeds = 1440 запусков, плюс 240 запусков контроля prevalence
+и 48 запусков пилота. `scripts/analyze_paired_models.py` уже сравнивает
+`al_only` и `ph_al`, считает recovery с цензурированием и тест тренда H5;
+семейства Holm зафиксированы в
+[v2_design_and_runbook.md](v2_design_and_runbook.md).
 
 ### 19.2 Остаётся
 
 1. **DDM и `detector_fixed`.** Page-Hinkley добавлен, DDM и вариант с
-   детектором при фиксированном отборе меток — нет. Пороги детекторов для
-   основной матрицы всё ещё не подобраны: в §18 они откалиброваны отдельно
-   (`ADWIN delta=0.05`, PH `threshold=5`, warmup 10), но v2-конфиги матрицы
-   используют прежние 0.002 и 20.
-2. **Тест тренда для H5.** Сейчас H5 описан ростом разницы по бюджетам без
-   формального теста упорядоченности.
+   детектором при фиксированном отборе меток — нет. Пороги для матрицы
+   зафиксированы по §18 (`ADWIN delta=0.05`, PH `threshold=5`, warmup 10),
+   но на других генераторах их придётся калибровать заново.
+2. **Тест тренда для H5.** Page's L реализован и применится к v2-матрице.
+   Статус H5 в §5 по-прежнему опирается на описательный тренд §§3–16.
 3. **Real-data пересчёт.** BAF и IEEE-CIS не перезапускались с rolling
    recovery и validation threshold; их числа относятся к прежнему дизайну.
 4. **Ограничения старых чисел.** Запоздавшее срабатывание в §6 и §16 всё ещё
@@ -1113,11 +1122,9 @@ python -m afd.run --config configs/detector_comparison_v2_histgbdt.yaml --sweep
 5. **Пропуски обновлений на малом бюджете.** Если окно меток попадает на один
    класс, `BaselineModel.fit` пропускает обновление без счётчика. Для бюджета 1%
    это стоит отслеживать отдельной метрикой.
-6. **Окно drift-retrain в v2-матрице.** `retrain_window=2500` больше числа
-   меток, доступных при бюджете 5–10% (600–1200), поэтому повторное обучение по
-   тревоге совпадает с обычным обновлением. Для матрицы окно нужно уменьшить,
-   как в §18 (`300`), иначе варианты `adwin_al` и `ph_al` неотличимы от
-   `al_only`.
+6. **Малый бюджет и окно 300.** При бюджете 1% доступных меток меньше окна,
+   поэтому `adwin_al` и `ph_al` сближаются с `al_only`. Вывод по H2 на 1%
+   следует читать вместе с `recovery_rate`, а не как проверку окна.
 
 Разведочный анализ данных вынесен в [eda.md](eda.md) и воспроизводится
 `scripts/eda_report.py`.

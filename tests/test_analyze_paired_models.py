@@ -13,11 +13,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from analyze_paired_models import (  # noqa: E402
     bootstrap_mean_ci,
     budget_trend,
+    budget_trend_test,
     detector_recovery,
     holm,
+    km_median,
+    page_l_test,
     paired_deltas,
     per_seed_means,
     phase_aligned_baseline,
+    prevalence_comparison,
     wilcoxon_p,
 )
 
@@ -123,13 +127,99 @@ def test_detector_recovery_counts_conditional_runs() -> None:
         },
     ]
 
-    result = detector_recovery(rows, "test")[0]
+    result = detector_recovery(rows, "test", horizon_batches=12)[0]
 
+    assert result["variant"] == "adwin_al"
     assert result["n_runs"] == 2
     assert result["recovery_runs"] == 1
+    assert result["recovery_rate"] == pytest.approx(0.5)
+    assert result["recovery_median_batches"] == pytest.approx(2.0)
     assert result["recovery_mean_batches"] == pytest.approx(2.0)
     assert result["detection_runs"] == 1
     assert result["false_alarm_mean"] == pytest.approx(2.0)
+
+
+def test_km_median_censors_unrecovered_runs() -> None:
+    assert km_median([1.0, 2.0, None, None], horizon=5) == pytest.approx(2.0)
+    assert km_median([None, None, None], horizon=5) is None
+    assert km_median([6.0, 7.0, None], horizon=5) is None
+
+
+def test_page_l_test_detects_growing_trend() -> None:
+    growing = np.array([[0.0, 0.5, 1.0], [0.1, 0.4, 0.9], [0.2, 0.6, 1.1]])
+
+    statistic, z_score, p_value = page_l_test(growing)
+    falling = page_l_test(-growing)
+
+    assert z_score > 0
+    assert p_value < 0.05
+    assert falling[2] > 0.5
+    assert statistic > 0
+
+
+def test_page_l_test_requires_ordered_budgets() -> None:
+    with pytest.raises(ValueError):
+        page_l_test(np.array([[1.0, 2.0], [2.0, 3.0]]))
+
+
+def test_budget_trend_test_tests_h5_shrinkage() -> None:
+    rows = []
+    for seed, scale in (("1", 1.0), ("2", 2.0)):
+        for budget, delta in (("0.01", 0.3), ("0.05", 0.2), ("0.1", 0.1)):
+            for strategy, recall in (("random", 0.0), ("rare_aware", delta * scale)):
+                rows.append(
+                    {
+                        "variant": "adwin_al",
+                        "drift_type": "sudden",
+                        "budget_fraction": budget,
+                        "strategy": strategy,
+                        "seed": seed,
+                        "recall_at_budget_overall": str(recall),
+                    }
+                )
+
+    result = budget_trend_test(rows)
+
+    assert len(result) == 1
+    assert result[0]["n_seeds"] == 2
+    assert result[0]["page_z"] < 0
+    assert result[0]["p_value"] < 0.05
+    assert result[0]["p_growing"] > 0.95
+
+
+def test_prevalence_comparison_pairs_matching_cells() -> None:
+    drift_rows = []
+    constant_rows = []
+    for seed in ("1", "2"):
+        for variant in ("baseline", "al_only"):
+            drift_rows.append(
+                {
+                    "drift_type": "sudden",
+                    "budget_fraction": "0.05",
+                    "strategy": "random",
+                    "variant": variant,
+                    "seed": seed,
+                    "pr_auc_overall": "0.04",
+                    "recall_at_budget_overall": "0.1",
+                }
+            )
+            constant_rows.append(
+                {
+                    "drift_type": "sudden",
+                    "budget_fraction": "0.05",
+                    "strategy": "random",
+                    "variant": variant,
+                    "seed": seed,
+                    "pr_auc_overall": "0.05",
+                    "recall_at_budget_overall": "0.1",
+                }
+            )
+
+    rows = prevalence_comparison(drift_rows, constant_rows, np.random.default_rng(0), 10)
+
+    assert {row["variant"] for row in rows} == {"baseline", "al_only"}
+    assert all(row["mean_delta"] == pytest.approx(-0.01) for row in rows if row["metric"] == "pr_auc_overall")
+    assert all(row["p_holm"] == pytest.approx(1.0) for row in rows)
 
 
 def test_budget_trend_delta_uses_rare_aware_minus_random() -> None:

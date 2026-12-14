@@ -7,7 +7,7 @@ experiment:
     drift_types: ["sudden", "gradual"]
     budgets: [0.05]
     strategies: ["random", "uncertainty", "rare_aware"]
-    variants: ["baseline", "al_only", "adwin_al"]
+    variants: ["baseline", "al_only", "adwin_al", "ph_al"]
 
 dataset:
   source: "synthetic"
@@ -34,7 +34,7 @@ simulator:
   update_window_samples: 2500
 
 model:
-  type: "logistic"
+  type: "hist_gbdt"
   class_weight: "balanced"
   scale_pos_weight: null
   cost_fp: 1.0
@@ -49,12 +49,12 @@ model:
 detector:
   enabled: true
   type: "adwin"
-  delta: 0.002
+  delta: 0.05
   clock: 32
   input_signal: "score"
-  retrain_window: 2500
+  retrain_window: 300
   cooldown_batches: 3
-  warmup_batches: 4
+  warmup_batches: 10
   min_instances: 30
   threshold: 50.0
   alpha: 0.9999
@@ -62,7 +62,7 @@ detector:
   page_hinkley:
     input_signal: "score"
     delta: 0.005
-    threshold: 20.0
+    threshold: 5.0
     alpha: 0.9999
     mode: "both"
     min_instances: 30
@@ -94,4 +94,4 @@ evaluation:
   recovery_metric: "rolling"
   false_alarm_tolerance_batches: 1
 
-seeds: [42, 123, 2026, 31415, 271828]
+seeds: [7, 17, 42, 99, 123, 2024, 2025, 2026, 31415, 271828]
