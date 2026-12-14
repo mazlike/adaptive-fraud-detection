@@ -11,6 +11,8 @@ from afd.metrics import (
     pr_auc,
     recall_at_budget,
     recovery_time,
+    recovery_time_from_drop,
+    retrigger_count,
     rolling_pr_auc,
 )
 
@@ -51,10 +53,38 @@ def test_detection_delay_takes_first_alarm_after_drift() -> None:
     assert detection_delay([4], [5]) == [None]
 
 
-def test_false_alarm_tolerance_matches_late_alarms() -> None:
-    assert false_alarm_count([10, 12, 20], [10], tolerance=0) == 2
-    assert false_alarm_count([10, 11, 20], [10], tolerance=1) == 1
-    assert false_alarm_count([10, 11], [10], tolerance=2) == 0
+def test_detection_delay_counts_alarm_within_tolerance_as_detection() -> None:
+    assert detection_delay([9], [10], tolerance=1) == [0.0]
+    assert detection_delay([8], [10], tolerance=1) == [None]
+
+
+def test_recovery_from_drop_needs_registered_degradation() -> None:
+    series = [1.0, 1.0, 1.0, 0.2, 0.5, 0.98, 1.0]
+
+    assert recovery_time_from_drop(series, drift_batch=3, level=0.95) == (2, True)
+    assert recovery_time_from_drop([1.0, 1.0, 1.0, 1.0], drift_batch=2) == (None, False)
+    assert recovery_time_from_drop([1.0, 1.0, 0.1, 0.2], drift_batch=2) == (None, True)
+
+
+def test_recovery_from_drop_ignores_single_spike_in_reference() -> None:
+    series = [0.1, 0.1, 5.0, 0.1, 0.1, 0.1, 0.01, 0.01]
+
+    time, degraded = recovery_time_from_drop(series, drift_batch=6, pre_window=4)
+
+    assert degraded is True
+    assert time is None
+
+
+def test_false_alarm_count_excludes_post_drift_retriggers() -> None:
+    assert false_alarm_count([2, 10, 12, 20], [10], tolerance=0) == 1
+    assert false_alarm_count([10, 20, 30], [10], tolerance=1) == 0
+    assert false_alarm_count([4, 5], [], tolerance=0) == 2
+
+
+def test_retrigger_count_counts_repeated_alarms_after_drift() -> None:
+    assert retrigger_count([10, 12, 20], [10], tolerance=0) == 2
+    assert retrigger_count([10, 11, 12], [10], tolerance=1) == 1
+    assert retrigger_count([10, 20], [10, 20], tolerance=0) == 0
 
 
 def test_labels_spent_series_is_cumulative() -> None:

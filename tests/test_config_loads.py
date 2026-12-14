@@ -30,7 +30,46 @@ def test_v2_configs_use_calibrated_detector_and_short_window(path: Path) -> None
     assert cfg["detector"]["delta"] == pytest.approx(0.05)
     assert cfg["detector"]["warmup_batches"] == 10
     assert cfg["detector"]["page_hinkley"]["threshold"] == pytest.approx(5.0)
-    assert set(cfg["experiment"]["sweep"]["variants"]) >= {"al_only", "adwin_al", "ph_al"}
+    assert cfg["dataset"]["n_samples"] == 20000
+    assert cfg["evaluation"]["recovery_definition"] == "drop_registered"
+    assert cfg["dataset"]["drift"]["t0"] == 10000
+    assert cfg["dataset"]["drift"]["width"] == 2000
+    assert set(cfg["experiment"]["sweep"]["variants"]) >= {
+        "al_only",
+        "recent_only",
+        "adwin_al",
+        "ph_al",
+    }
+
+
+def test_strategy_extension_adds_new_seeds_only_for_h3_h4_cells() -> None:
+    """Добор seeds не пересекается с матрицей и покрывает только одну ячейку."""
+    with Path("configs/strategy_extension_v2_histgbdt.yaml").open("r", encoding="utf-8") as fh:
+        extension = yaml.safe_load(fh)
+    with Path("configs/report_experiment_v2_histgbdt.yaml").open("r", encoding="utf-8") as fh:
+        matrix = yaml.safe_load(fh)
+
+    sweep = extension["experiment"]["sweep"]
+    assert set(sweep["variants"]) == {"adwin_al"}
+    assert sweep["drift_types"] == ["sudden"]
+    assert sweep["budgets"] == [0.10]
+    assert set(extension["seeds"]).isdisjoint(matrix["seeds"])
+    assert extension["dataset"]["n_samples"] == matrix["dataset"]["n_samples"]
+
+
+def test_baf_v2_uses_validation_threshold() -> None:
+    """Внешняя проверка BAF перезапускается с порогом по прошлым данным."""
+    with Path("configs/real_bank_account_fraud_v2.yaml").open("r", encoding="utf-8") as fh:
+        cfg = yaml.safe_load(fh)
+
+    assert cfg["evaluation"]["threshold_strategy"] == "validation_f1"
+    # Окна согласованы с матрицей: обычное обновление длиннее, чем retrain
+    # по тревоге, поэтому тревога даёт более свежую подгонку, а не более старую.
+    assert cfg["simulator"]["update_window_samples"] == 10000
+    assert cfg["detector"]["retrain_window"] == 2500
+    assert cfg["detector"]["delta"] == pytest.approx(0.05)
+    assert cfg["detector"]["warmup_batches"] == 10
+    assert "recent_only" in cfg["experiment"]["sweep"]["variants"]
 
 
 def test_prevalence_control_matches_matrix_cells() -> None:

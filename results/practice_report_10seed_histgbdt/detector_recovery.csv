@@ -1,5 +1,5 @@
-model,drift_type,n_runs,recovery_runs,recovery_mean_batches,detection_runs,detection_delay_mean_batches,false_alarm_mean
-logistic,sudden,90,50,4.2,67,2.955223880597015,4.022222222222222
-logistic,gradual,90,52,3.980769230769231,69,3.7681159420289854,3.2777777777777777
-histgbdt,sudden,90,34,4.911764705882353,38,2.6578947368421053,3.922222222222222
-histgbdt,gradual,90,36,5.25,39,3.8974358974358974,3.7111111111111112
+model,drift_type,variant,budget_fraction,n_runs,degraded_runs,degraded_rate,recovery_runs,recovery_rate,recovery_median_batches,recovery_mean_batches,detection_runs,detection_delay_mean_batches,false_alarm_mean,retrigger_mean
+logistic,sudden,adwin_al,all,90,90,nan,50,0.5555555555555556,8.0,4.2,67,2.955223880597015,4.022222222222222,nan
+logistic,gradual,adwin_al,all,90,90,nan,52,0.5777777777777777,8.0,3.980769230769231,69,3.7681159420289854,3.2777777777777777,nan
+histgbdt,sudden,adwin_al,all,90,90,nan,34,0.37777777777777777,,4.911764705882353,38,2.6578947368421053,3.922222222222222,nan
+histgbdt,gradual,adwin_al,all,90,90,nan,36,0.4,,5.25,39,3.8974358974358974,3.7111111111111112,nan

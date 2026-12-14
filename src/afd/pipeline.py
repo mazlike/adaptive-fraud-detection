@@ -12,7 +12,14 @@ from afd.baseline import BaselineModel
 from afd.data import SyntheticStreamConfig, SyntheticStreamGenerator, load_real_dataset
 from afd.detector import DriftRetrainer, build_detector
 from afd.features import ChronologicalFeatureAdapter
-from afd.metrics import best_f1_threshold, detection_delay, false_alarm_count, recovery_time
+from afd.metrics import (
+    best_f1_threshold,
+    detection_delay,
+    false_alarm_count,
+    recovery_time,
+    recovery_time_from_drop,
+    retrigger_count,
+)
 from afd.simulator import StreamSimulator
 
 
@@ -103,19 +110,34 @@ class ExperimentPipeline:
 
         batch_drift_points = [point // int(simulator_cfg["batch_size"]) for point in drift_points]
         alarm_batches = sorted({alarm.batch_index for alarm in simulator.drift_alarms})
-        delays = detection_delay(alarm_batches, batch_drift_points)
+        tolerance = int(cfg["evaluation"].get("false_alarm_tolerance_batches", 0))
+        delays = detection_delay(alarm_batches, batch_drift_points, tolerance=tolerance)
         metrics = simulator.overall_metrics()
         recovery_metric = str(cfg["evaluation"].get("recovery_metric", "batch"))
         recovery_series = frame["pr_auc_rolling"] if recovery_metric == "rolling" else frame["pr_auc"]
-        recovery_values = [
-            recovery_time(
-                recovery_series.to_numpy(dtype=float),
-                drift_batch=drift_batch,
-                level=float(cfg["evaluation"].get("recovery_level", 0.95)),
-            )
-            for drift_batch in batch_drift_points
-            if drift_batch < len(frame)
-        ]
+        recovery_level = float(cfg["evaluation"].get("recovery_level", 0.95))
+        recovery_definition = str(cfg["evaluation"].get("recovery_definition", "onset"))
+        recovery_values: list[int | None] = []
+        recovery_degraded: list[bool] = []
+        for drift_batch in batch_drift_points:
+            if drift_batch >= len(frame):
+                continue
+            if recovery_definition == "drop_registered":
+                value, degraded = recovery_time_from_drop(
+                    recovery_series.to_numpy(dtype=float),
+                    drift_batch,
+                    level=recovery_level,
+                )
+                recovery_values.append(value)
+                recovery_degraded.append(degraded)
+            else:
+                recovery_values.append(
+                    recovery_time(
+                        recovery_series.to_numpy(dtype=float),
+                        drift_batch,
+                        level=recovery_level,
+                    )
+                )
         metrics.update(
             {
                 "seed": seed,
@@ -125,7 +147,12 @@ class ExperimentPipeline:
                 "false_alarm_count": false_alarm_count(
                     alarm_batches,
                     batch_drift_points,
-                    tolerance=int(cfg["evaluation"].get("false_alarm_tolerance_batches", 0)),
+                    tolerance=tolerance,
+                ),
+                "retrigger_count": retrigger_count(
+                    alarm_batches,
+                    batch_drift_points,
+                    tolerance=tolerance,
                 ),
                 "recovery_time_batches": recovery_values,
                 "retrain_batches": simulator.retrain_batches,
@@ -133,6 +160,8 @@ class ExperimentPipeline:
                 "selected_threshold": selected_threshold,
             }
         )
+        if recovery_degraded:
+            metrics["recovery_degraded"] = recovery_degraded
         return {
             "metrics": metrics,
             "batch_results": frame,

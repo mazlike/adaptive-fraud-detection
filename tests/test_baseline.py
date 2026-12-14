@@ -39,6 +39,14 @@ def test_model_families_fit_and_predict_probabilities(
     assert all(0.0 <= float(value) <= 1.0 for value in probabilities)
 
 
+def test_hist_gbdt_uses_configured_estimators_and_learning_rate() -> None:
+    model = BaselineModel(model_type="hist_gbdt", n_estimators=7, learning_rate=0.03)
+    model.fit([[0.0], [1.0], [2.0], [3.0]], [0, 0, 1, 1])
+
+    assert model._model.max_iter == 7
+    assert model._model.learning_rate == pytest.approx(0.03)
+
+
 def test_lightgbm_public_prediction_before_fit() -> None:
     pytest.importorskip("lightgbm")
 
