@@ -37,6 +37,7 @@ adaptive-fraud-detection/
 │   ├── report_experiment_v2_*.yaml    # прогон с al_only / ph_al и окном меток
 │   ├── prevalence_control_v2.yaml     # контроль постоянной доли фрода
 │   ├── imbalance_ablation_v2.yaml     # сравнение class_weight
+│   ├── detector_comparison_v2_*.yaml  # сравнение ADWIN и Page-Hinkley
 │   └── real_*.yaml                    # реальные датасеты и модельные пилоты
 ├── src/afd/
 │   ├── __init__.py
@@ -62,12 +63,15 @@ adaptive-fraud-detection/
 │   ├── test_pipeline.py               # сборка конвейера из конфига
 │   ├── test_runner.py                 # sweep, progress и resume
 │   ├── test_metrics.py                # recovery, delay, false alarms, rolling PR-AUC
-│   └── test_analyze_paired_models.py  # Holm, paired deltas, bootstrap
+│   ├── test_analyze_paired_models.py  # Holm, paired deltas, bootstrap
+│   ├── test_analyze_imbalance.py      # class_weight ablation
+│   └── test_analyze_detectors.py      # парсинг alarms и сводка детекторов
 ├── scripts/
 │   ├── plot_results.py                # графики batch-level PR-AUC и стоимости разметки
 │   ├── analyze_sweep.py               # mean±std, ranking и paired Wilcoxon
 │   ├── analyze_paired_models.py       # межмодельные сравнения и Holm-коррекции
 │   ├── analyze_imbalance.py           # class_weight ablation: средние и paired deltas
+│   ├── analyze_detectors.py           # ADWIN vs Page-Hinkley: детекция и downstream
 │   ├── plot_sweep_report.py           # отчётные графики factorial sweep
 │   ├── analyze_monthly.py             # сводка real-data метрик по времени
 │   ├── eda_report.py                  # генерация docs/eda.md

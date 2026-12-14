@@ -971,13 +971,93 @@ python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep
 python scripts/analyze_imbalance.py --results results/v2_imbalance_ablation
 ```
 
-## 18. Приоритетные улучшения
+## 18. Сравнение ADWIN и Page-Hinkley
+
+Дизайн: synthetic поток, бюджет 5%, стратегия rare-aware, вариант `al_only`
+(пассивное обновление на последних 2500 метках каждый батч) против `adwin_al` и
+`ph_al`, 5 seeds × 2 типа дрейфа × 2 модели = 60 запусков, все успешны. Оба
+детектора работают на score-сигнале, `retrain_window=300` меток, cooldown
+3 батча, warmup 10 батчей. Дрейф начинается на батче 12 из 24.
+
+`retrain_window=300` выбран намеренно: при бюджете 5% за весь поток набирается
+около 600 меток, поэтому окно 2500 из основной матрицы больше всех доступных
+меток и drift-retrain совпадает с обычным обновлением. С окном 300 срабатывание
+детектора действительно заменяет историю свежими данными.
+
+Калибровка: `warmup=4` давал срабатывания на сходимости модели (батчи 5–8).
+После `warmup=10` выбраны настройки, которые на seed 42 ловят дрейф и не
+тревожатся до него: ADWIN `delta=0.05` вместо 0.002, Page-Hinkley
+`threshold=5` вместо 20. На остальных seeds отдельные ранние срабатывания
+остались и видны в среднем числе ложных тревог.
+
+| Model | Drift | Variant | Alarm | Detected | Median delay | FA | PR-AUC | Recall@budget |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| LogReg | sudden | `al_only` | 0/5 | 0/5 | — | 0.0 | 0.0380 ± 0.0183 | 0.1196 |
+| LogReg | sudden | `adwin_al` | 2/5 | 1/5 | 6.0 | 0.4 | 0.0380 ± 0.0183 | 0.1196 |
+| LogReg | sudden | `ph_al` | 5/5 | 5/5 | 7.0 | 1.2 | 0.0380 ± 0.0189 | 0.1196 |
+| LogReg | gradual | `al_only` | 0/5 | 0/5 | — | 0.0 | 0.0418 ± 0.0207 | 0.1407 |
+| LogReg | gradual | `adwin_al` | 3/5 | 2/5 | 8.5 | 0.6 | 0.0418 ± 0.0207 | 0.1407 |
+| LogReg | gradual | `ph_al` | 5/5 | 4/5 | 6.5 | 1.0 | 0.0419 ± 0.0213 | 0.1407 |
+| HistGBDT | sudden | `al_only` | 0/5 | 0/5 | — | 0.0 | 0.0305 ± 0.0103 | 0.1198 |
+| HistGBDT | sudden | `adwin_al` | 5/5 | 5/5 | 4.0 | 1.2 | 0.0360 ± 0.0183 | 0.1314 |
+| HistGBDT | sudden | `ph_al` | 5/5 | 5/5 | 2.0 | 1.0 | 0.0349 ± 0.0172 | 0.1290 |
+| HistGBDT | gradual | `al_only` | 0/5 | 0/5 | — | 0.0 | 0.0281 ± 0.0141 | 0.1014 |
+| HistGBDT | gradual | `adwin_al` | 5/5 | 5/5 | 3.0 | 1.0 | 0.0281 ± 0.0140 | 0.1027 |
+| HistGBDT | gradual | `ph_al` | 5/5 | 5/5 | 2.0 | 1.0 | 0.0282 ± 0.0140 | 0.1027 |
+
+Alarm — доля runs, где детектор вообще сработал; Detected — доля runs, где
+тревога пришла не раньше точки дрейфа. FA — среднее число тревог вне допуска
+±1 батч от батча 12; повторные тревоги после дрейфа (батчи 16–23) тоже попадают
+в FA, поэтому метрика завышена относительно «ложных до дрейфа».
+
+Парные разницы к `al_only` по seed (обе модели и оба дрейфа, `n=20`):
+
+| Variant | Δ PR-AUC | Δ Recall@budget |
+|---|---:|---:|
+| `adwin_al` | +0.00136 (рост в 5/20) | +0.00323 (4/20) |
+| `ph_al` | +0.00116 (рост в 8/20) | +0.00263 (2/20) |
+
+Выводы:
+
+- На HistGBDT оба детектора находят дрейф во всех 10 runs. У sudden drift
+  адаптация даёт `+0.0055` PR-AUC у ADWIN и `+0.0044` у Page-Hinkley, recall
+  при бюджете растёт с `0.120` до `0.129–0.131`.
+- На gradual drift выигрыша нет: пассивного обновления на скользящем окне
+  хватает, чтобы следовать плавному сдвигу.
+- На LogReg детекторы почти не срабатывают на score-сигнале: ADWIN — 3 из 10
+  runs, Page-Hinkley — 9 из 10 с задержкой 6–8 батчей. Downstream-метрики не
+  меняются, модель обновляется реже и сглаженнее.
+- Page-Hinkley стабильнее ловит дрейф (10/10 на HistGBDT, 9/10 на LogReg) и на
+  HistGBDT срабатывает на 1–2 батча раньше ADWIN. На LogReg ADWIN тревожится
+  редко, поэтому сравнение задержек там не показательно. Качество детекции
+  сильнее зависит от порога, чем от семейства: при `threshold=20` PH не
+  срабатывал вовсе, при `threshold=1` давал 12 ложных тревог за поток.
+- Средний эффект на PR-AUC (`+0.0012…+0.0014`) меньше разброса по seed
+  (`SD 0.010–0.021`), поэтому вывод о пользе детектора держится на HistGBDT и
+  sudden drift, а не на общем среднем.
+
+Артефакты:
+
+- [sweep_metrics.csv](../results/v2_detector_comparison_logistic/sweep_metrics.csv)
+- [sweep_metrics.csv](../results/v2_detector_comparison_histgbdt/sweep_metrics.csv)
+- [detector_comparison_summary.csv](../results/v2_detector_comparison/detector_comparison_summary.csv)
+- [detector_comparison_deltas.csv](../results/v2_detector_comparison/detector_comparison_deltas.csv)
+- [detector_comparison_v2_logistic.yaml](../configs/detector_comparison_v2_logistic.yaml)
+- [detector_comparison_v2_histgbdt.yaml](../configs/detector_comparison_v2_histgbdt.yaml)
+
+```powershell
+python -m afd.run --config configs/detector_comparison_v2_logistic.yaml --sweep
+python -m afd.run --config configs/detector_comparison_v2_histgbdt.yaml --sweep
+python scripts/analyze_detectors.py
+```
+
+## 19. Приоритетные улучшения
 
 Числа §§3–16 получены на прежней конфигурации. Пункты ниже меняют дизайн
 эксперимента, поэтому код и конфиги подготовлены, но матрица 540×2 не
 перезапускалась: старые числа и новые режимы в одном отчёте не смешиваются.
 
-### 18.1 Реализовано, требует перезапуска
+### 19.1 Реализовано, требует перезапуска
 
 | Улучшение | Где | Значение в v2-конфигах |
 |---|---|---|
@@ -990,6 +1070,7 @@ python scripts/analyze_imbalance.py --results results/v2_imbalance_ablation
 | F1-порог в error-сигнале детектора | `_update_detector` берёт `f1_threshold` | — |
 | Контроль prior shift | `dataset.prevalence: constant` | отдельный прогон |
 | Сравнение дисбаланса | `class_weights` + `scripts/analyze_imbalance.py` | выполнено, §17 |
+| Сравнение детекторов | `scripts/analyze_detectors.py` | выполнено, §18 |
 | Ленивый импорт LightGBM | `baseline.py` ловит `OSError` | — |
 
 Команды перезапуска:
@@ -999,6 +1080,8 @@ python -m afd.run --config configs/report_experiment_v2_logistic.yaml --sweep
 python -m afd.run --config configs/report_experiment_v2_histgbdt.yaml --sweep
 python -m afd.run --config configs/prevalence_control_v2.yaml --sweep
 python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep
+python -m afd.run --config configs/detector_comparison_v2_logistic.yaml --sweep
+python -m afd.run --config configs/detector_comparison_v2_histgbdt.yaml --sweep
 ```
 
 Основная матрица — 2 модели × 2 типа дрейфа × 3 бюджета × 3 стратегии ×
@@ -1006,12 +1089,13 @@ python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep
 После прогона `scripts/analyze_paired_models.py` нужно расширить на `al_only`
 и `ph_al`, чтобы §16 пересчитывался автоматически.
 
-### 18.2 Остаётся
+### 19.2 Остаётся
 
 1. **DDM и `detector_fixed`.** Page-Hinkley добавлен, DDM и вариант с
-   детектором при фиксированном отборе меток — нет. Порог PH (`threshold=20`)
-   выбран без подбора и срабатывает в начале потока на сходимости модели, как и
-   ADWIN; для итоговой матрицы его нужно калибровать по warm-up.
+   детектором при фиксированном отборе меток — нет. Пороги детекторов для
+   основной матрицы всё ещё не подобраны: в §18 они откалиброваны отдельно
+   (`ADWIN delta=0.05`, PH `threshold=5`, warmup 10), но v2-конфиги матрицы
+   используют прежние 0.002 и 20.
 2. **Тест тренда для H5.** Сейчас H5 описан ростом разницы по бюджетам без
    формального теста упорядоченности.
 3. **Real-data пересчёт.** BAF и IEEE-CIS не перезапускались с rolling
@@ -1024,6 +1108,11 @@ python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep
 5. **Пропуски обновлений на малом бюджете.** Если окно меток попадает на один
    класс, `BaselineModel.fit` пропускает обновление без счётчика. Для бюджета 1%
    это стоит отслеживать отдельной метрикой.
+6. **Окно drift-retrain в v2-матрице.** `retrain_window=2500` больше числа
+   меток, доступных при бюджете 5–10% (600–1200), поэтому повторное обучение по
+   тревоге совпадает с обычным обновлением. Для матрицы окно нужно уменьшить,
+   как в §18 (`300`), иначе варианты `adwin_al` и `ph_al` неотличимы от
+   `al_only`.
 
 Разведочный анализ данных вынесен в [eda.md](eda.md) и воспроизводится
 `scripts/eda_report.py`.
