@@ -57,7 +57,8 @@ adaptive-fraud-detection/
 │   ├── test_detector.py           # ADWIN и drift-triggered retraining
 │   ├── test_active_learning.py    # стратегии и бюджет разметки
 │   ├── test_pipeline.py           # сборка конвейера из конфига
-│   └── test_runner.py             # sweep, progress и resume
+│   ├── test_runner.py             # sweep, progress и resume
+│   └── test_analyze_paired_models.py  # Holm, paired deltas, bootstrap
 ├── scripts/
 │   ├── plot_results.py             # графики batch-level PR-AUC и стоимости разметки
 │   ├── analyze_sweep.py            # mean±std, ranking и paired Wilcoxon
