@@ -48,7 +48,6 @@ detector:
   type: "adwin"
   delta: 0.002
   clock: 32
-  max_window: null
   input_signal: "score"
   retrain_window: 2500
   cooldown_batches: 3

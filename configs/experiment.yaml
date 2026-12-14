@@ -68,7 +68,6 @@ detector:
   type: "adwin"                # adwin | page_hinkley | off
   delta: 0.002                 # ADWIN delta bound
   clock: 32                    # ADWIN clock parameter
-  max_window: null             # max ADWIN window size (null = default)
   input_signal: "error"        # error | score  (per-sample error or model score)
   retrain_window: 5000         # samples used for retraining after an alarm
   cooldown_batches: 5          # batches suppressed after an alarm (no new retrain)
