@@ -53,10 +53,15 @@ adaptive-fraud-detection/
 │   ├── test_data.py               # загрузчик и генератор с дрейфом
 │   ├── test_features.py           # причинные хронологические признаки
 │   ├── test_baseline.py           # параметры адаптеров моделей
-│   └── test_simulator.py          # порядок, бюджет и отсутствие утечек
+│   ├── test_simulator.py          # порядок, бюджет и отсутствие утечек
+│   ├── test_detector.py           # ADWIN и drift-triggered retraining
+│   ├── test_active_learning.py    # стратегии и бюджет разметки
+│   ├── test_pipeline.py           # сборка конвейера из конфига
+│   └── test_runner.py             # sweep, progress и resume
 ├── scripts/
 │   ├── plot_results.py             # графики batch-level PR-AUC и стоимости разметки
 │   ├── analyze_sweep.py            # mean±std, ranking и paired Wilcoxon
+│   ├── analyze_paired_models.py    # межмодельные сравнения и Holm-коррекции
 │   ├── plot_sweep_report.py        # отчётные графики factorial sweep
 │   ├── analyze_monthly.py          # сводка real-data метрик по времени
 │   └── tune_ieee_models.py         # подбор HistGBDT / XGBoost на warm-up
@@ -81,8 +86,9 @@ Mutable adapter state создаётся заново для каждого run;
 # 1. Активировать виртуальное окружение
 .\.venv\Scripts\Activate.ps1
 
-# 2. Установить зависимости (версии зафиксированы в requirements.txt)
-pip install -e .
+# 2. Установить зафиксированные зависимости и сам пакет
+pip install -r requirements.txt
+pip install -e . --no-deps
 
 # 3. Прогон тестов (должны все проходить)
 pytest -q
@@ -124,7 +130,7 @@ python -m afd.run --config configs/experiment.yaml --no-progress
 
 ## Источник данных
 
-По умолчанию используется **синтетический генератор** (`dataset.source: synthetic`), который не требует интернета и_accountów Kaggle. Он порождает хронологический поток с двумя классико-условными концептами, внедряет sudden или gradual drift в точку `t0` (сохраняется в `drift_points`) и калибрует долю фрода (0.1–2%).
+По умолчанию используется **синтетический генератор** (`dataset.source: synthetic`), который не требует интернета и аккаунтов Kaggle. Он порождает хронологический поток с двумя класс-обусловленными концепциями, внедряет sudden или gradual drift в точку `t0` (сохраняется в `drift_points`) и калибрует долю фрода (0.1–2%).
 
 Для реальных данных IEEE-CIS Fraud Detection укажите в конфиге:
 ```yaml
@@ -170,7 +176,7 @@ dataset:
 | **3** | ADWIN детектор + дрейф-триггерное переобучение | ✅ done | `pytest tests/test_detector.py -q` |
 | **4** | Цикл активного обучения, 3 стратегии, бюджет | ✅ done | `pytest tests/test_active_learning.py -q` |
 | **5** | Конфиг-конвейер, CLI, раннер экспериментов, скрипты графиков | ✅ done | `python -m afd.run --config configs/experiment.yaml` (полный прогон) |
-| **6** | Таблицы, фигуры, выводы по H1–H5, ограничения, будущая работа | ✅ ready | `python scripts/analyze_sweep.py --results results/stage6_sweep` |
+| **6** | Таблицы, фигуры, выводы по H1–H5, ограничения, будущая работа | ✅ done | `python scripts/analyze_sweep.py --results results/practice_report_10seed` |
 
 ## Модульное тестирование
 
@@ -195,6 +201,8 @@ pytest tests/test_active_learning.py -q  # только стадия 4
 - График результатов: `python scripts/plot_results.py --results results/stage5_pipeline`.
 - Полный factorial sweep: `python -m afd.run --config configs/experiment.yaml --sweep`.
 - Анализ sweep: `python scripts/analyze_sweep.py --results results/stage5_pipeline`.
+- Парные сравнения моделей и Holm-коррекции:
+  `python scripts/analyze_paired_models.py --logistic results/practice_report_10seed --histgbdt results/practice_report_10seed_histgbdt`.
 - В baseline variant active learning и detector отключены; в `adwin` active learning отключён, а в `adwin_al` включены оба механизма. Это предотвращает смешение эффектов при проверке H1–H4.
 - Все comparisons в paired Wilcoxon используют одинаковые seeds и один и тот же drift/budget/variant.
 - Для `source: creditcard` необходимо явно указать локальный CSV path и
@@ -208,7 +216,7 @@ pytest tests/test_active_learning.py -q  # только стадия 4
 - Дрейф вставлен ровно в позицию `t0` (ground truth хранится в `drift_points`).
 - Генерация детерминирована при фиксированном сиде.
 
-## Пinned requirements
+## Pinned requirements
 
 Версии зафиксированы после проверенной установки (`requirements.txt`):
 
@@ -231,11 +239,14 @@ pytest==9.2.0
 
 ## Допущения и ограничения
 
-- Python 3.11+ (окружение проекта: 3.13; код совместим с 3.11 через `from __future__ import annotations`).
+- Python 3.11+; зафиксированный `numpy==1.26.4` официально поддерживает Python
+  до 3.12. На Python 3.13 используйте `numpy>=2` и перепроверьте остальные пины
+  из `requirements.txt`.
 - Реальные данные через kagglehub требуют аутентификации Kaggle; при её отсутствии используется синтетический генератор.
 - scikit-learn 1.9.1 / LightGBM 4.7.0 — версии из текущего индекса пакетов; при переносе окружения перепроверить совместимость.
 - river 0.23.0: ADWIN создаётся через `ADWIN(delta=..., clock=...)`; smoke-тест импорта и API пройден.
-- Глухие места в литературе помечены `[флаг]` в `docs/stage0_literature_and_metrics.md` — требуют верификации перед финальным отчётом.
+- LightGBM на macOS требует `libomp` (`brew install libomp`); без него импорт
+  падает с `OSError`, даже если модель в конфиге — `logistic`.
 
 ## Лицензия
 
