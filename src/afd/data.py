@@ -29,6 +29,7 @@ import pandas as pd
 
 DriftType = Literal["none", "sudden", "gradual"]
 Interpolation = Literal["linear", "sigmoid"]
+PrevalenceMode = Literal["drift", "constant"]
 
 
 @dataclass
@@ -44,6 +45,8 @@ class SyntheticStreamConfig:
         t0: начало drift (индекс sample), ground truth для оценки detector.
         width: окно интерполяции gradual drift в samples.
         interpolation: "linear" | "sigmoid" для gradual drift.
+        prevalence: "drift" меняет долю fraud вместе с концепцией;
+            "constant" калибрует каждую концепцию на ``fraud_rate``.
         seed: seed генератора случайных чисел.
         target_column: имя возвращаемого target Series.
     """
@@ -56,12 +59,25 @@ class SyntheticStreamConfig:
     t0: int = 50_000
     width: int = 5_000
     interpolation: Interpolation = "linear"
+    prevalence: PrevalenceMode = "drift"
     seed: int = 7
     target_column: str = "isFraud"
 
 
 def _sigmoid(z: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-z))
+
+
+def _calibrate_bias(scores: np.ndarray, target_rate: float) -> float:
+    """Подбирает bias, чтобы средняя sigmoid(score + bias) была target_rate."""
+    lo, hi = -30.0, 30.0
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if _sigmoid(scores + mid).mean() < target_rate:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
 
 
 class SyntheticStreamGenerator:
@@ -89,6 +105,8 @@ class SyntheticStreamGenerator:
             raise ValueError("fraud_rate must be in (0, 1)")
         if cfg.informative_features > cfg.n_features:
             raise ValueError("informative_features cannot exceed n_features")
+        if cfg.prevalence not in {"drift", "constant"}:
+            raise ValueError("prevalence must be 'drift' or 'constant'")
         if not 0 <= cfg.t0 < cfg.n_samples:
             raise ValueError("t0 must be within [0, n_samples)")
         self.cfg = cfg
@@ -124,15 +142,15 @@ class SyntheticStreamGenerator:
         s0 = X_inf @ w0 + rng.normal(0.0, noise_scale, n)
         s1 = X_inf @ w1 + rng.normal(0.0, noise_scale, n)
 
-        # --- калибровка bias для целевой fraud rate на concept 0 -------------
-        lo, hi = -30.0, 30.0
-        for _ in range(80):
-            mid = 0.5 * (lo + hi)
-            if _sigmoid(s0 + mid).mean() < cfg.fraud_rate:
-                lo = mid
-            else:
-                hi = mid
-        bias = 0.5 * (lo + hi)
+        # --- калибровка доли fraud -----------------------------------------
+        # constant: каждая концепция калибруется отдельно, prevalence не растёт.
+        # drift: bias калибруется на concept 0, после дрейфа доля меняется.
+        if cfg.prevalence == "constant":
+            bias0 = _calibrate_bias(s0, cfg.fraud_rate)
+            bias1 = _calibrate_bias(s1, cfg.fraud_rate)
+        else:
+            bias0 = _calibrate_bias(s0, cfg.fraud_rate)
+            bias1 = bias0
 
         # --- вес интерполяции drift alpha(t) --------------------------------
         idx = np.arange(n)
@@ -157,8 +175,12 @@ class SyntheticStreamGenerator:
             self.drift_points = []
 
         # --- labels ----------------------------------------------------------
-        s = (1.0 - alpha) * s0 + alpha * s1
-        p = _sigmoid(s + bias)
+        if cfg.prevalence == "constant":
+            p0 = _sigmoid(s0 + bias0)
+            p1 = _sigmoid(s1 + bias1)
+            p = (1.0 - alpha) * p0 + alpha * p1
+        else:
+            p = _sigmoid((1.0 - alpha) * s0 + alpha * s1 + bias0)
         y = (rng.random(n) < p).astype(np.int64)
 
         columns = [f"f{i}" for i in range(cfg.n_features)]
@@ -244,9 +266,7 @@ def load_real_dataset(
                 "kagglehub.competition_download('ieee-fraud-detection') works."
             )
     elif source in {"creditcard", "creditcard_2023", "bank_account_fraud"}:
-        raise RuntimeError(
-            f"{source} data requires `dataset.path` to a local CSV file."
-        )
+        raise RuntimeError(f"{source} data requires `dataset.path` to a local CSV file.")
 
     if source == "ieee-cis" and not include_categorical:
         # Numeric-only запуски IEEE-CIS не материализуют string-heavy columns.
@@ -268,11 +288,7 @@ def load_real_dataset(
             usecols = [column for column in header if column in requested]
         else:
             usecols = [column for column in header if column not in categorical_columns]
-        dtype = {
-            column: "float32"
-            for column in usecols
-            if column not in {time_column, target_column}
-        }
+        dtype = {column: "float32" for column in usecols if column not in {time_column, target_column}}
         dtype[time_column] = "int64"
         dtype[target_column] = "int8"
         df = pd.read_csv(

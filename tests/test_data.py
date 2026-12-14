@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from afd.data import SyntheticStreamConfig, SyntheticStreamGenerator, fraud_rate
 from afd.metrics import recovery_time
@@ -50,6 +51,41 @@ def test_fraud_rate_close_to_target_pre_drift() -> None:
     _, y, dp = SyntheticStreamGenerator(cfg).generate()
     pre = y[y.index < dp[0]]
     assert abs(fraud_rate(pre) - cfg.fraud_rate) < 0.005, fraud_rate(pre)
+
+
+def test_constant_prevalence_keeps_fraud_rate_after_drift() -> None:
+    cfg = _make_cfg(n_samples=20_000, t0=10_000, prevalence="constant")
+    _, y, _ = SyntheticStreamGenerator(cfg).generate()
+
+    post = fraud_rate(y[y.index >= cfg.t0])
+    assert abs(post - cfg.fraud_rate) < 0.005, post
+
+
+def test_drift_prevalence_changes_fraud_rate_after_drift() -> None:
+    cfg = _make_cfg(n_samples=20_000, t0=10_000, prevalence="drift")
+    _, y, _ = SyntheticStreamGenerator(cfg).generate()
+
+    post = fraud_rate(y[y.index >= cfg.t0])
+    assert post > cfg.fraud_rate * 1.3, post
+
+
+def test_constant_prevalence_holds_with_gradual_drift() -> None:
+    cfg = _make_cfg(
+        n_samples=20_000,
+        t0=10_000,
+        width=400,
+        drift_type="gradual",
+        prevalence="constant",
+    )
+    _, y, _ = SyntheticStreamGenerator(cfg).generate()
+
+    post = fraud_rate(y[y.index >= cfg.t0 + cfg.width])
+    assert abs(post - cfg.fraud_rate) < 0.006, post
+
+
+def test_generator_rejects_unknown_prevalence() -> None:
+    with pytest.raises(ValueError, match="prevalence"):
+        SyntheticStreamGenerator(_make_cfg(prevalence="prior"))
 
 
 def test_drift_injected_at_declared_position() -> None:

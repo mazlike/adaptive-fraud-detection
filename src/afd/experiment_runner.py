@@ -33,20 +33,33 @@ def _json_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
 
 def _sweep_cases(
     cfg: dict[str, Any],
-) -> Iterator[tuple[str, str, float, str, str, int]]:
+) -> Iterator[tuple[str, str, float, str, str, int, str | None]]:
     sweep = cfg["experiment"].get("sweep", {})
     drift_types = sweep.get("drift_types", ["sudden", "gradual"])
     budgets = sweep.get("budgets", [0.01, 0.05, 0.10])
     strategies = sweep.get("strategies", ["random", "uncertainty", "rare_aware"])
     variants = sweep.get("variants", ["baseline", "adwin", "adwin_al"])
+    class_weights = sweep.get("class_weights") or [None]
     seeds = [int(seed) for seed in cfg.get("seeds", [])]
     for drift_type in drift_types:
         for budget in budgets:
             for strategy in strategies:
                 for variant in variants:
-                    for seed in seeds:
-                        case_id = f"{drift_type}|{float(budget):g}|{strategy}|{variant}|{seed}"
-                        yield case_id, drift_type, float(budget), strategy, variant, seed
+                    for class_weight in class_weights:
+                        for seed in seeds:
+                            case_id = f"{drift_type}|{float(budget):g}|{strategy}|{variant}"
+                            if class_weight:
+                                case_id += f"|cw={class_weight}"
+                            case_id += f"|{seed}"
+                            yield (
+                                case_id,
+                                drift_type,
+                                float(budget),
+                                strategy,
+                                variant,
+                                seed,
+                                class_weight,
+                            )
 
 
 class ExperimentRunner:
@@ -78,11 +91,11 @@ class ExperimentRunner:
             self._report(done, total, started)
 
         for case in cases:
-            case_id, drift_type, budget, strategy, variant, seed = case
+            case_id, drift_type, budget, strategy, variant, seed, class_weight = case
             if case_id in completed:
                 continue
             try:
-                run_cfg = self._case_config(drift_type, budget, strategy, variant)
+                run_cfg = self._case_config(drift_type, budget, strategy, variant, class_weight)
                 result = ExperimentPipeline(run_cfg).run(seed)
                 metrics = _json_metrics(dict(result["metrics"]))
                 metrics.update(
@@ -93,6 +106,7 @@ class ExperimentRunner:
                         "budget_fraction": budget,
                         "strategy": strategy,
                         "variant": variant,
+                        "class_weight": class_weight or "config",
                     }
                 )
             except Exception as exc:
@@ -104,6 +118,7 @@ class ExperimentRunner:
                     "budget_fraction": budget,
                     "strategy": strategy,
                     "variant": variant,
+                    "class_weight": class_weight or "config",
                 }
             with checkpoint.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(metrics, default=str) + "\n")
@@ -115,6 +130,7 @@ class ExperimentRunner:
                     ("budget_fraction", budget),
                     ("strategy", strategy),
                     ("variant", variant),
+                    ("class_weight", class_weight or "config"),
                     ("case_id", case_id),
                 ):
                     batch.insert(0, column, value)
@@ -162,9 +178,7 @@ class ExperimentRunner:
                 self._report(index, total, started)
         pd.DataFrame(rows).to_csv(self.output_dir / "metrics_by_seed.csv", index=False)
         if batches:
-            pd.concat(batches, ignore_index=True).to_csv(
-                self.output_dir / "batch_metrics.csv", index=False
-            )
+            pd.concat(batches, ignore_index=True).to_csv(self.output_dir / "batch_metrics.csv", index=False)
         (self.output_dir / "metrics_by_seed.json").write_text(
             json.dumps(rows, indent=2, default=str),
             encoding="utf-8",
@@ -174,23 +188,38 @@ class ExperimentRunner:
         return 0
 
     def _case_config(
-        self, drift_type: str, budget: float, strategy: str, variant: str
+        self,
+        drift_type: str,
+        budget: float,
+        strategy: str,
+        variant: str,
+        class_weight: str | None = None,
     ) -> dict[str, Any]:
         cfg = deepcopy(self.cfg)
         cfg["dataset"]["drift"]["type"] = drift_type
         cfg["active_learning"]["budget_fraction"] = budget
         cfg["active_learning"]["strategy"] = strategy
+        if class_weight is not None:
+            cfg["model"]["class_weight"] = class_weight
         if variant == "baseline":
             cfg["simulator"]["adaptation_enabled"] = False
             cfg["detector"]["enabled"] = False
             cfg["active_learning"]["enabled"] = False
         elif variant == "adwin":
             cfg["simulator"]["adaptation_enabled"] = True
-            cfg["detector"]["enabled"] = True
+            cfg["detector"].update({"enabled": True, "type": "adwin"})
             cfg["active_learning"]["enabled"] = False
+        elif variant == "al_only":
+            cfg["simulator"]["adaptation_enabled"] = True
+            cfg["detector"]["enabled"] = False
+            cfg["active_learning"]["enabled"] = True
         elif variant == "adwin_al":
             cfg["simulator"]["adaptation_enabled"] = True
-            cfg["detector"]["enabled"] = True
+            cfg["detector"].update({"enabled": True, "type": "adwin"})
+            cfg["active_learning"]["enabled"] = True
+        elif variant == "ph_al":
+            cfg["simulator"]["adaptation_enabled"] = True
+            cfg["detector"].update({"enabled": True, "type": "page_hinkley"})
             cfg["active_learning"]["enabled"] = True
         else:
             raise ValueError(f"Unknown sweep variant: {variant!r}")
@@ -221,9 +250,7 @@ class ExperimentRunner:
                     records.append(record)
         return records
 
-    def _write_checkpoint_summary(
-        self, checkpoint: Path, completed: set[str], total: int, processed: int
-    ) -> None:
+    def _write_checkpoint_summary(self, checkpoint: Path, completed: set[str], total: int, processed: int) -> None:
         records = self._read_checkpoint_records(checkpoint)
         summary = {
             "total": total,
@@ -237,9 +264,7 @@ class ExperimentRunner:
         temporary.write_text(json.dumps(summary, indent=2), encoding="utf-8")
         os.replace(temporary, target)
 
-    def _report(
-        self, done: int, total: int, started: float, current: str | None = None
-    ) -> None:
+    def _report(self, done: int, total: int, started: float, current: str | None = None) -> None:
         elapsed = max(time.monotonic() - started, 1e-9)
         rate = done / elapsed
         remaining = (total - done) / rate if rate > 0 else float("inf")
@@ -247,7 +272,6 @@ class ExperimentRunner:
         percent = 100.0 * done / total if total else 100.0
         print(
             f"[afd.progress] {done}/{total} ({percent:5.1f}%) "
-            f"rate={rate * 60:.2f} runs/min eta={eta}"
-            + (f" current={current}" if current else ""),
+            f"rate={rate * 60:.2f} runs/min eta={eta}" + (f" current={current}" if current else ""),
             flush=True,
         )

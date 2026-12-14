@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
-from afd.detector import ADWINDetector, Alarm, DriftRetrainer
+from afd.detector import (
+    ADWINDetector,
+    Alarm,
+    DriftRetrainer,
+    PageHinkleyDetector,
+    build_detector,
+)
 from afd.simulator import StreamSimulator
 
 
@@ -92,3 +99,75 @@ def test_score_detector_observes_unlabeled_samples() -> None:
 
     assert simulator.drift_alarms
     assert simulator.labels_spent_total == 0
+
+
+def test_page_hinkley_detects_an_abrupt_error_change() -> None:
+    detector = PageHinkleyDetector(min_instances=30, threshold=10.0, input_signal="error")
+    for sample_index in range(400):
+        if sample_index == 200:
+            detector.arm()
+        value = 0.0 if sample_index < 200 else 1.0
+        detector.update(value, sample_index // 10, sample_index)
+
+    assert detector.alarms
+    assert detector.alarms[0].sample_index >= 200
+
+
+def test_page_hinkley_produces_one_alarm_per_batch() -> None:
+    detector = PageHinkleyDetector(min_instances=30, threshold=10.0, input_signal="error")
+    detector.arm()
+    for sample_index, value in enumerate([0.0] * 100 + [1.0] * 100):
+        detector.update(value, batch_index=1, sample_index=sample_index)
+
+    assert len(detector.alarms) == 1
+
+
+def test_page_hinkley_detects_score_shift() -> None:
+    detector = PageHinkleyDetector(min_instances=30, threshold=10.0, input_signal="score")
+    for sample_index in range(400):
+        if sample_index == 200:
+            detector.arm()
+        detector.update(0.0 if sample_index < 200 else 0.9, sample_index // 10, sample_index)
+
+    assert detector.alarms
+
+
+def test_page_hinkley_rejects_non_binary_error_signal() -> None:
+    detector = PageHinkleyDetector(input_signal="error")
+    detector.arm()
+    with pytest.raises(ValueError, match="0.0 or 1.0"):
+        detector.update(0.5, batch_index=1, sample_index=1)
+
+
+def test_build_detector_uses_configured_type() -> None:
+    assert isinstance(build_detector({"type": "adwin"}), ADWINDetector)
+    assert isinstance(
+        build_detector({"type": "page_hinkley", "threshold": 20.0}),
+        PageHinkleyDetector,
+    )
+    with pytest.raises(ValueError):
+        build_detector({"type": "kswin"})
+
+
+def test_build_detector_prefers_nested_page_hinkley_section() -> None:
+    detector = build_detector(
+        {
+            "type": "page_hinkley",
+            "threshold": 50.0,
+            "delta": 0.002,
+            "page_hinkley": {"threshold": 20.0, "delta": 0.005, "input_signal": "score"},
+        }
+    )
+
+    assert isinstance(detector, PageHinkleyDetector)
+    assert detector.threshold == 20.0
+    assert detector.delta == 0.005
+    assert detector.input_signal == "score"
+
+
+def test_retrainer_accepts_page_hinkley_detector() -> None:
+    detector = PageHinkleyDetector(threshold=10.0, input_signal="error")
+    retrainer = DriftRetrainer(detector=detector, warmup_batches=0)
+    detector.alarms.append(Alarm(batch_index=1, sample_index=10, signal_value=1.0))
+
+    assert retrainer.should_retrain(1)
