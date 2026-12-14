@@ -1,0 +1,3 @@
+drift_type,metric,n_seeds,mean_delta_by_budget,page_l,page_z,p_growing,p_value,p_holm
+sudden,recall_at_budget_overall,10,0.0436|0.1274|0.1306,136.0,3.5777087639996634,0.0001733096755673334,0.9998266903244327,1.0
+gradual,recall_at_budget_overall,10,0.0532|0.1601|0.1706,135.0,3.3541019662496843,0.0003981150787954058,0.9996018849212046,1.0
