@@ -13,9 +13,21 @@ wheels/
 # Virtual environments
 .venv/
 
-# Local datasets and generated experiment artifacts
+# Local datasets
 data/
-results/
+
+# Generated experiment artifacts: keep aggregate metrics and figures,
+# skip resumable checkpoints and raw batch traces.
+results/*
+!results/*/
+!results/*/*.csv
+!results/*/*.png
+results/**/sweep_batch_checkpoint.csv
+results/**/sweep_checkpoint.jsonl
+results/**/checkpoint.json
+
+# macOS metadata
+.DS_Store
 
 # Local agent/tooling state
 .agents/
