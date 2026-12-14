@@ -13,6 +13,18 @@ from scipy.stats import wilcoxon
 GROUP_COLUMNS = ["drift_type", "budget_fraction", "strategy", "variant"]
 METRICS = ["pr_auc_overall", "recall_at_budget_overall", "labels_spent_total"]
 
+STRATEGY_PAIRS = (
+    ("uncertainty", "random"),
+    ("rare_aware", "uncertainty"),
+    ("rare_aware", "random"),
+)
+
+
+def _strategy_pairs(subset: pd.DataFrame) -> list[tuple[str, str]]:
+    """Пары стратегий, которые есть в данных: у BAF нет ``uncertainty``."""
+    present = set(subset["strategy"].dropna())
+    return [(left, right) for left, right in STRATEGY_PAIRS if {left, right} <= present]
+
 
 def _paired_test(
     frame: pd.DataFrame,
@@ -127,7 +139,7 @@ def main() -> int:
             for variant in frame["variant"].unique():
                 variant_subset = subset[subset["variant"] == variant]
                 for metric in METRICS[:2]:
-                    for left, right in (("uncertainty", "random"), ("rare_aware", "uncertainty")):
+                    for left, right in _strategy_pairs(variant_subset):
                         result = _paired_test(variant_subset, left, right, metric)
                         result.update(
                             {
