@@ -1,0 +1,4 @@
+pr_auc_overall,f1_overall,recall_at_budget_overall,labels_spent_total,n_batches_evaluated,seed,drift_points,alarm_batches,detection_delay_batches,false_alarm_count,recovery_time_batches,retrain_batches,fraud_rate,selected_threshold,case_id,status,drift_type,budget_fraction,strategy,variant
+0.4494613013674817,0.2862030333329318,0.0,0.0,10.0,42,[],[],[],0,[],[],0.03499000914417313,0.8092494010925293,observed|0.05|random|baseline|42,success,observed,0.05,random,baseline
+0.4517521593841171,0.2876732171309932,0.0,0.0,10.0,123,[],[],[],0,[],[],0.03499000914417313,0.8428935408592224,observed|0.05|random|baseline|123,success,observed,0.05,random,baseline
+0.45039641410132136,0.28420976873620574,0.0,0.0,10.0,2026,[],[],[],0,[],[],0.03499000914417313,0.8384833931922913,observed|0.05|random|baseline|2026,success,observed,0.05,random,baseline

@@ -1,0 +1,4 @@
+drift_type,budget_fraction,strategy,variant,pr_auc_mean,pr_auc_std,recall_mean,labels_mean
+observed,0.01,random,adwin_al,0.9986577014090368,,0.0100165359040213,5486.0
+observed,0.05,random,adwin_al,0.9845373468691236,,0.0500158322485311,27431.0
+observed,0.1,rare_aware,adwin_al,0.999079993893112,,0.1027231467473525,54863.0

@@ -1,0 +1,5 @@
+drift_type,budget_fraction,strategy,variant,metric,mean,std,n,bootstrap_ci_low,bootstrap_ci_high
+observed,0.05,rare_aware,adwin_al,pr_auc_overall,0.05428783526790273,0.0011373243034754946,5,0.05351213235012704,0.055180184631514265
+observed,0.05,rare_aware,adwin_al,recall_at_budget_overall,0.3108324061899464,0.0057896699457142195,5,0.30609891777081016,0.31520178011530287
+observed,0.05,rare_aware,baseline,pr_auc_overall,0.08981152546982389,0.0011557742457412052,5,0.08900511620247428,0.09071851406567719
+observed,0.05,rare_aware,baseline,recall_at_budget_overall,0.0,0.0,5,0.0,0.0
