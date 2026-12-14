@@ -222,6 +222,20 @@ Rare-aware превосходила uncertainty по recall в среднем д
 Статус: **не подтверждена в проверенных synthetic условиях**; для recall
 наблюдается противоположный тренд.
 
+### Сводная матрица гипотез
+
+| Гипотеза | Synthetic LogReg | Synthetic HistGBDT | Bank Account Fraud | IEEE-CIS pilot |
+|---|---|---|---|---|
+| **H1** | Частично: деградация без адаптации есть, sudden не сильнее gradual | Частично: тот же вывод на phase-aligned данных | Не проверялась: controlled drift points отсутствуют | Не проверялась |
+| **H2** | Частично: PR-AUC и recall выросли | Частично: recall вырос, overall PR-AUC нет | Частично: F1 и recall лучше baseline, PR-AUC хуже | Частично: F1 и recall, не PR-AUC |
+| **H3** | Не подтверждена: uncertainty не лучше random по PR-AUC | Частично: recall выше при 10%, PR-AUC нет | Частично: recall и PR-AUC выше, значимость не достигнута | Не подтверждена на одном seed |
+| **H4** | Частично: recall да, PR-AUC нет | Не подтверждена статистически | Подтверждена: самый устойчивый real-data результат | Предварительная поддержка |
+| **H5** | Не подтверждена: тренд обратный | Не подтверждена: тренд обратный | Не подтверждена | Не проверялась: один бюджет |
+
+«Подтверждена» означает значимость после коррекции на множественные сравнения
+там, где она применялась; иначе статус остаётся частичным. Источники — §5,
+§11, §12 и §16.
+
 ## 6. ADWIN и ограничения интерпретации
 
 Для `adwin_al` среднее число false alarms составило:
@@ -399,9 +413,9 @@ ordering применён столбец `month`, для целевой пере
 = 135 runs
 ```
 
-Для агрегатов дополнительно рассчитаны non-parametric bootstrap 95% confidence
-intervals (`5000` resamples). Это интервалы неопределённости среднего по пяти
-seed, а не гарантия обобщения на другие датасеты.
+Для агрегатов дополнительно рассчитаны непараметрические bootstrap 95%
+доверительные интервалы (`5000` resamples). Это интервалы неопределённости
+среднего по пяти seed, а не гарантия обобщения на другие датасеты.
 
 ### Обновлённые средние `adwin_al`
 
@@ -417,31 +431,30 @@ seed, а не гарантия обобщения на другие датасе
 | 10% | uncertainty | 0.07088 | 0.12678 | 0.34548 | 16.6 |
 | 10% | rare-aware | 0.08223 | 0.15264 | 0.55091 | 16.8 |
 
-Baseline and `adwin` remained identical in the main matrix because both receive
-zero post-warm-up acquired labels:
+Baseline и `adwin` в основной матрице совпадают: оба не получают меток после
+warm-up:
 
 ```text
 baseline/adwin PR-AUC: 0.11026 ± 0.00142
 95% bootstrap CI:      [0.10913, 0.11139]
 ```
 
-For the strongest operational configuration, rare-aware with 10% budget:
+Для самой сильной рабочей конфигурации — rare-aware с бюджетом 10%:
 
 ```text
 PR-AUC:          0.08223
 Recall@budget:   0.55091
 ```
 
-For rare-aware with 5% budget, the bootstrap PR-AUC interval was
-`[0.06653, 0.06901]`, and the recall interval was `[0.36169, 0.37518]`.
-The complete table is available in
-[bootstrap_ci.csv](../results/bank_account_fraud/bootstrap_ci.csv).
+Для rare-aware с бюджетом 5% bootstrap-интервал PR-AUC составил
+`[0.06653, 0.06901]`, интервал recall — `[0.36169, 0.37518]`. Полная таблица
+доступна в [bootstrap_ci.csv](../results/bank_account_fraud/bootstrap_ci.csv).
 
-### Month-level evaluation
+### Оценка по месяцам
 
-Batch metrics were mapped to the dominant observed `month` of each chronological
-batch. At 5% budget and `adwin_al`, rare-aware had the following mean batch
-PR-AUC by month:
+Метрики батчей сопоставлены с доминирующим наблюдённым `month` каждого
+хронологического батча. При бюджете 5% и `adwin_al` rare-aware дал следующие
+средние batch PR-AUC по месяцам:
 
 | Month | Random | Uncertainty | Rare-aware |
 |---:|---:|---:|---:|
@@ -454,16 +467,15 @@ PR-AUC by month:
 | 6 | 0.07036 | 0.08063 | 0.09964 |
 | 7 | 0.08806 | 0.10655 | 0.14158 |
 
-This month-level table is descriptive because batches can straddle adjacent
-months; it does not replace a row-level month-partitioned evaluation. The full
-generated table is
+Таблица описательная: батчи могут пересекать границы соседних месяцев, поэтому
+она не заменяет построчную оценку по месячным партициям. Полная
+сгенерированная таблица —
 [monthly_metrics.csv](../results/bank_account_fraud/monthly_metrics.csv).
 
-### Categorical-feature ablation
+### Абляция категориальных признаков
 
-To estimate the contribution of one-hot categorical features, a matched
-numeric-only ablation was run with rare-aware, 5% budget, and the same five
-seeds:
+Чтобы оценить вклад one-hot категориальных признаков, выполнен согласованный
+numeric-only прогон с rare-aware, бюджетом 5% и теми же пятью seeds:
 
 [real_bank_account_fraud_numeric_only.yaml](../configs/real_bank_account_fraud_numeric_only.yaml)
 
@@ -474,15 +486,14 @@ seeds:
 | Numeric only | baseline | 0.08981 | 0.06602 | 0.00000 |
 | Numeric only | adwin_al | 0.05429 | 0.11583 | 0.31083 |
 
-В этом matched сценарии категориальные признаки улучшили и baseline PR-AUC,
-и adaptive recall. Это подтверждает, что one-hot preprocessing приносит
-измеримый вклад, а наблюдаемое улучшение нельзя приписывать только active
-learning.
+В этом согласованном сценарии категориальные признаки улучшили и baseline
+PR-AUC, и адаптивный recall. Значит, one-hot preprocessing вносит измеримый
+вклад, и улучшение нельзя приписывать только active learning.
 
 ### Обновлённый статус гипотез
 
-- **H1:** на real data не тестируется как sudden vs gradual, но temporal
-  heterogeneity подтверждена month-level fraud-rate table.
+- **H1:** на real data не проверяется как sudden vs gradual, но временная
+  неоднородность подтверждена таблицей fraud rate по месяцам.
 - **H2:** частично подтверждена: `adwin_al` лучше baseline по F1 и recall, но
   хуже по overall PR-AUC.
 - **H3:** частично подтверждена: uncertainty лучше random по recall и PR-AUC
@@ -580,26 +591,26 @@ uncertainty recall@budget: 0.04138
 random recall@budget:      0.04784
 ```
 
-При этом baseline имеет более высокий overall PR-AUC, чем все adaptive
-variants. Это повторяет trade-off, наблюдавшийся на Bank Account Fraud:
-targeted labeling может улучшать обнаружение положительного класса и F1, но
-ухудшать глобальное ranking quality.
+При этом baseline выше всех адаптивных вариантов по overall PR-AUC. Тот же
+компромисс наблюдался на Bank Account Fraud: адресная разметка улучшает
+обнаружение положительного класса и F1, но ухудшает глобальное качество
+ранжирования.
 
-ADWIN с `input_signal="score"` подал alarms на каждом post-warm-up batch
+ADWIN с `input_signal="score"` подал alarm на каждом батче после warm-up
 (`10` alarms в каждом adaptive run). Поскольку IEEE-CIS не содержит
 размеченных drift points, эти alarms нельзя интерпретировать как
 подтверждённые false alarms или как корректно измеренную detection delay.
 
 ### Статус гипотез на IEEE-CIS pilot
 
-- **H1:** не проверена строго: temporal heterogeneity наблюдается, но нет
-  controlled sudden/gradual drift labels.
-- **H2:** частично поддержана по F1 и recall, но не по PR-AUC.
+- **H1:** строго не проверена: временная неоднородность наблюдается, но
+  размеченных точек sudden/gradual drift нет.
+- **H2:** частично подтверждена по F1 и recall, но не по PR-AUC.
 - **H3:** на одном seed не подтверждена: uncertainty не превзошла random по
   recall или PR-AUC.
 - **H4:** получила предварительную поддержку: rare-aware превзошла uncertainty
   по F1, recall и PR-AUC при бюджете 5%.
-- **H5:** на одном бюджете не проверяется.
+- **H5:** при одном бюджете не проверяется.
 
 ### Ограничения pilot
 
@@ -642,9 +653,9 @@ budget (5%), seed (`42`) и 9-run matrix.
 | HistGBDT | adwin_al | rare-aware | **0.39575** | **0.37445** | **0.45531** |
 
 Нелинейная модель повысила baseline PR-AUC с `0.18824` до `0.45590`, а
-rare-aware adaptive recall с `0.24180` до `0.45531`. Поэтому низкий результат
-SGD был в значительной степени связан с ограниченной выразительностью линейной
-модели, а не только с дисбалансом.
+адаптивный rare-aware поднял recall с `0.24180` до `0.45531`. Поэтому низкий
+результат SGD был в значительной степени связан с ограниченной
+выразительностью линейной модели, а не только с дисбалансом.
 
 При этом adaptive variant всё ещё уступает static baseline по overall PR-AUC:
 
@@ -660,14 +671,14 @@ HistGBDT rare-aware recall:     0.45531
 
 ### Обновлённая интерпретация
 
-- **H3:** pilot с SGD не поддержал H3, но HistGBDT также не дал преимущества
+- **H3:** pilot на SGD не подтвердил H3, но HistGBDT также не дал преимущества
   uncertainty над random по recall (`0.12755` против `0.04784`), поэтому
   вывод о H3 остаётся отрицательным для этого запуска.
 - **H4:** получил более сильную предварительную поддержку: rare-aware
   превзошла uncertainty по PR-AUC (`0.39575` против `0.28492`), F1
   (`0.37445` против `0.27828`) и recall (`0.45531` против `0.12755`).
-- **H2:** остаётся частично подтверждённой: adaptive rare-aware улучшает F1 и
-  recall относительно baseline threshold behavior, но не overall PR-AUC.
+- **H2:** остаётся частично подтверждённой: адаптивный rare-aware улучшает F1
+  и recall относительно baseline, но не overall PR-AUC.
 
 Это сравнение основано на одном seed и одном budget. Для финального вывода
 нужно повторить HistGBDT как минимум на пяти seed.
@@ -912,30 +923,58 @@ Logistic: в `adwin_al` его overall PR-AUC ниже после Holm-корр�
 
 ## 17. Приоритетные улучшения
 
-Пункты ниже требуют перезапуска экспериментов и поэтому не меняют числа
-текущего отчёта.
+Числа §§3–16 получены на прежней конфигурации. Пункты ниже меняют дизайн
+эксперимента, поэтому код и конфиги подготовлены, но матрица 540×2 не
+перезапускалась: старые числа и новые режимы в одном отчёте не смешиваются.
 
-1. **Изолировать вклад ADWIN.** Вариант `adwin` без active learning не получает
-   меток и совпадает с baseline, а в `adwin_al` модель переобучается на метках
-   каждого батча. Добавить варианты `al_only` (AL без детектора) и
-   `detector_fixed` (детектор при фиксированном отборе) или скользящее окно
-   меток, затем повторить матрицу.
-2. **Исправить учёт ложных тревог.** Сейчас запоздавшее срабатывание
-   одновременно считается detection с задержкой и false alarm. Нужен допуск
-   или окно после ground-truth точки, после чего пересчитать §6 и §16.
-3. **Выполнить сравнение методов дисбаланса.** Матрица
-   `class_weight: none / balanced / manual` (cost-sensitive) с PR-AUC, F1 и
-   recall — пункт 4 плана практики.
-4. **Добавить второй детектор.** DDM или Page-Hinkley и сравнение с ADWIN по
-   detection delay, false alarms и recovery — пункт 5 плана практики.
-5. **Разделить concept drift и prior shift.** Калибровать bias генератора
-   отдельно для каждой концепции либо добавить контрольный поток только со
-   сменой prevalence.
-6. **Унифицировать статистику и пороги.** Тест тренда для H5, Holm-коррекция
-   для Logistic-сравнений, единая стратегия выбора threshold на прошлых данных
-   для synthetic, BAF и IEEE-CIS.
-7. **Добавить EDA-артефакт и список источников.** Ноутбук или
-   `docs/eda.md` для пункта 2 плана; библиография в
-   `docs/stage0_literature_and_metrics.md`.
-8. **Закрепить окружение.** Разрешить конфликт `numpy==1.26.4` и Python 3.13,
-   добавить `libomp` в инструкцию для macOS, CI с `pytest` на чистой среде.
+### 17.1 Реализовано, требует перезапуска
+
+| Улучшение | Где | Значение в v2-конфигах |
+|---|---|---|
+| AL без детектора | вариант `al_only` | отдельная ячейка матрицы |
+| Второй детектор | `PageHinkleyDetector`, вариант `ph_al` | score signal, `threshold=20` |
+| Скользящее окно меток | `simulator.update_window_samples` | 2500 samples |
+| Допуск ложных тревог | `evaluation.false_alarm_tolerance_batches` | 1 батч |
+| Recovery по rolling-кривой | `evaluation.recovery_metric` | `rolling` (среднее batch PR-AUC) |
+| Порог по прошлым данным | `evaluation.threshold_strategy` | `validation_f1` |
+| F1-порог в error-сигнале детектора | `_update_detector` берёт `f1_threshold` | — |
+| Контроль prior shift | `dataset.prevalence: constant` | отдельный прогон |
+| Сравнение дисбаланса | ключ sweep `class_weights` | `none` / `balanced` / `manual` |
+| Ленивый импорт LightGBM | `baseline.py` ловит `OSError` | — |
+
+Команды перезапуска:
+
+```powershell
+python -m afd.run --config configs/report_experiment_v2_logistic.yaml --sweep
+python -m afd.run --config configs/report_experiment_v2_histgbdt.yaml --sweep
+python -m afd.run --config configs/prevalence_control_v2.yaml --sweep
+python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep
+```
+
+Основная матрица — 2 модели × 2 типа дрейфа × 3 бюджета × 3 стратегии ×
+4 варианта × 10 seeds = 1440 запусков, плюс два контрольных прогона.
+После прогона `scripts/analyze_paired_models.py` нужно расширить на `al_only`
+и `ph_al`, чтобы §16 пересчитывался автоматически.
+
+### 17.2 Остаётся
+
+1. **DDM и `detector_fixed`.** Page-Hinkley добавлен, DDM и вариант с
+   детектором при фиксированном отборе меток — нет. Порог PH (`threshold=20`)
+   выбран без подбора и срабатывает в начале потока на сходимости модели, как и
+   ADWIN; для итоговой матрицы его нужно калибровать по warm-up.
+2. **Тест тренда для H5.** Сейчас H5 описан ростом разницы по бюджетам без
+   формального теста упорядоченности.
+3. **Real-data пересчёт.** BAF и IEEE-CIS не перезапускались с rolling
+   recovery и validation threshold; их числа относятся к прежнему дизайну.
+4. **EDA-артефакт.** Пункт 2 плана практики закрыт только текстом §3.
+5. **Ограничения старых чисел.** Запоздавшее срабатывание в §6 и §16 всё ещё
+   считается одновременно detection и false alarm, пока v2-матрица не заменена.
+   Новый допуск `false_alarm_tolerance_batches` снимает ложную тревогу, но
+   `detection_delay` по-прежнему отсчитывается от первой точки дрейфа — метрики
+   остаются асимметричными.
+6. **Пропуски обновлений на малом бюджете.** Если окно меток попадает на один
+   класс, `BaselineModel.fit` пропускает обновление без счётчика. Для бюджета 1%
+   это стоит отслеживать отдельной метрикой.
+
+Окружение закреплено: `.python-version` — 3.12, CI на Python 3.11/3.12 с
+`pytest` и `ruff`, инструкция по `libomp` — в README.
