@@ -68,7 +68,6 @@ class ExperimentPipeline:
             detector = ADWINDetector(
                 delta=float(detector_cfg.get("delta", 0.002)),
                 clock=int(detector_cfg.get("clock", 32)),
-                max_window=detector_cfg.get("max_window"),
                 input_signal=detector_cfg.get("input_signal", "error"),
             )
             retrainer = DriftRetrainer(
@@ -99,14 +98,12 @@ class ExperimentPipeline:
         rolling_window = int(cfg["evaluation"].get("pr_auc_window", 50))
         frame["pr_auc_rolling"] = np.nan
         if rolling_window > 0 and len(frame) > simulator.warmup_batches:
-            batch_pr = frame.loc[simulator.warmup_batches:, "pr_auc"]
-            frame.loc[simulator.warmup_batches:, "pr_auc_rolling"] = (
+            batch_pr = frame.loc[simulator.warmup_batches :, "pr_auc"]
+            frame.loc[simulator.warmup_batches :, "pr_auc_rolling"] = (
                 batch_pr.rolling(rolling_window, min_periods=1).mean().to_numpy()
             )
 
-        batch_drift_points = [
-            point // int(simulator_cfg["batch_size"]) for point in drift_points
-        ]
+        batch_drift_points = [point // int(simulator_cfg["batch_size"]) for point in drift_points]
         alarm_batches = sorted({alarm.batch_index for alarm in simulator.drift_alarms})
         delays = detection_delay(alarm_batches, batch_drift_points)
         metrics = simulator.overall_metrics()
@@ -222,9 +219,7 @@ class ExperimentPipeline:
             behavioral_entities=dataset_cfg.get("behavioral_entities"),
         )
         warmup_end = min(len(X), batch_size * warmup_batches)
-        transformed_parts = [
-            adapter.fit_transform(X.iloc[:warmup_end])
-        ]
+        transformed_parts = [adapter.fit_transform(X.iloc[:warmup_end])]
         transformed_parts.extend(
             adapter.transform(X.iloc[start:end])
             for start in range(warmup_end, len(X), batch_size)

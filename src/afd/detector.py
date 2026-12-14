@@ -34,12 +34,10 @@ class ADWINDetector:
         self,
         delta: float = 0.002,
         clock: int = 32,
-        max_window: int | None = None,
         input_signal: Literal["error", "score"] = "error",
     ) -> None:
         self.delta = delta
         self.clock = clock
-        self.max_window = max_window
         self.input_signal = input_signal
         self._adwin = ADWIN(delta=delta, clock=clock)
         self.alarms: list[Alarm] = []
@@ -50,9 +48,7 @@ class ADWINDetector:
         """Разрешает alarms после warm-up detector."""
         self.armed = True
 
-    def update(
-        self, value: float, batch_index: int, sample_index: int
-    ) -> bool:
+    def update(self, value: float, batch_index: int, sample_index: int) -> bool:
         """Передаёт один sample и возвращает True при alarm."""
         if self.input_signal == "error" and value not in (0.0, 1.0):
             raise ValueError("error signal values must be exactly 0.0 or 1.0")
