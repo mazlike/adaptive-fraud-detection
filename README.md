@@ -20,55 +20,59 @@
 
 ## Стек
 
-Python 3.11+, numpy, pandas, scikit-learn, LightGBM, XGBoost, river (ADWIN), PyYAML, kagglehub, matplotlib, pytest.
+Python 3.11–3.12, numpy, pandas, scikit-learn, LightGBM, XGBoost, river (ADWIN, Page-Hinkley), PyYAML, kagglehub, matplotlib, pytest.
 Одна точка входа: `python -m afd.run --config configs/experiment.yaml`.
 
 ## Структура репозитория
 
 ```
 adaptive-fraud-detection/
-├── README.md                      # этот файл (инструкции по использованию)
-├── pyproject.toml                 # метаданные проекта + зависимости
-├── requirements.txt               # зафиксированные версии пакетов
+├── README.md                          # этот файл (инструкции по использованию)
+├── pyproject.toml                     # метаданные проекта + зависимости
+├── requirements.txt                   # зафиксированные версии пакетов
 ├── configs/
-│   ├── experiment.yaml            # основной синтетический эксперимент
+│   ├── experiment.yaml                # основной синтетический эксперимент
 │   ├── report_experiment.yaml         # конфигурация факторного отчётного прогона
 │   ├── report_experiment_10seed.yaml  # расширенный прогон для отчёта
-│   └── real_*.yaml                # реальные датасеты и модельные пилоты
+│   ├── report_experiment_v2_*.yaml    # прогон с al_only / ph_al и окном меток
+│   ├── prevalence_control_v2.yaml     # контроль постоянной доли фрода
+│   ├── imbalance_ablation_v2.yaml     # сравнение class_weight
+│   └── real_*.yaml                    # реальные датасеты и модельные пилоты
 ├── src/afd/
 │   ├── __init__.py
-│   ├── run.py                     # thin CLI adapter
-│   ├── experiment_runner.py       # single-run/sweep execution, progress and resume
-│   ├── data.py                    # загрузка IEEE-CIS (kagglehub) + синтетический генератор дрейфа
-│   ├── metrics.py                 # PR-AUC, rolling PR-AUC, F1, recall@budget, recovery_time, detection_delay, false_alarms
-│   ├── features.py                # causal chronological feature adapter (warm-up fit + batch transform)
-│   ├── simulator.py               # преквенциальный симулятор (test-then-train), бюджет разметки
-│   ├── baseline.py                # модель без адаптации + class weights / coût-чувствительное обучение
-│   ├── detector.py                # ADWIN (river) + дрейф-триггерное переобучение (стадия 3)
-│   ├── active_learning.py         # budget + стратегии random / uncertainty / rare_aware (стадия 4)
-│   └── pipeline.py                # сборка конвейера из YAML (стадия 5)
+│   ├── run.py                         # thin CLI adapter
+│   ├── experiment_runner.py           # single-run/sweep execution, progress and resume
+│   ├── data.py                        # загрузка IEEE-CIS (kagglehub) + генератор дрейфа
+│   ├── metrics.py                     # PR-AUC, F1, recall@budget, recovery, false alarms
+│   ├── features.py                    # causal chronological feature adapter
+│   ├── simulator.py                   # преквенциальный симулятор, бюджет разметки
+│   ├── baseline.py                    # модель без адаптации + class/cost weights
+│   ├── detector.py                    # ADWIN / Page-Hinkley + drift-triggered retraining
+│   ├── active_learning.py             # стратегии random / uncertainty / rare_aware
+│   └── pipeline.py                    # сборка конвейера из YAML (стадия 5)
 ├── tests/
 │   ├── __init__.py
-│   ├── test_config_loads.py       # конфиги и точка входа
-│   ├── test_data.py               # загрузчик и генератор с дрейфом
-│   ├── test_features.py           # причинные хронологические признаки
-│   ├── test_baseline.py           # параметры адаптеров моделей
-│   ├── test_simulator.py          # порядок, бюджет и отсутствие утечек
-│   ├── test_detector.py           # ADWIN и drift-triggered retraining
-│   ├── test_active_learning.py    # стратегии и бюджет разметки
-│   ├── test_pipeline.py           # сборка конвейера из конфига
-│   ├── test_runner.py             # sweep, progress и resume
+│   ├── test_config_loads.py           # конфиги и точка входа
+│   ├── test_data.py                   # загрузчик и генератор с дрейфом
+│   ├── test_features.py               # причинные хронологические признаки
+│   ├── test_baseline.py               # параметры адаптеров моделей
+│   ├── test_simulator.py              # порядок, бюджет и отсутствие утечек
+│   ├── test_detector.py               # ADWIN, Page-Hinkley и retraining
+│   ├── test_active_learning.py        # стратегии и бюджет разметки
+│   ├── test_pipeline.py               # сборка конвейера из конфига
+│   ├── test_runner.py                 # sweep, progress и resume
+│   ├── test_metrics.py                # recovery, delay, false alarms, rolling PR-AUC
 │   └── test_analyze_paired_models.py  # Holm, paired deltas, bootstrap
 ├── scripts/
-│   ├── plot_results.py             # графики batch-level PR-AUC и стоимости разметки
-│   ├── analyze_sweep.py            # mean±std, ranking и paired Wilcoxon
-│   ├── analyze_paired_models.py    # межмодельные сравнения и Holm-коррекции
-│   ├── plot_sweep_report.py        # отчётные графики factorial sweep
-│   ├── analyze_monthly.py          # сводка real-data метрик по времени
-│   └── tune_ieee_models.py         # подбор HistGBDT / XGBoost на warm-up
+│   ├── plot_results.py                # графики batch-level PR-AUC и стоимости разметки
+│   ├── analyze_sweep.py               # mean±std, ranking и paired Wilcoxon
+│   ├── analyze_paired_models.py       # межмодельные сравнения и Holm-коррекции
+│   ├── plot_sweep_report.py           # отчётные графики factorial sweep
+│   ├── analyze_monthly.py             # сводка real-data метрик по времени
+│   └── tune_ieee_models.py            # подбор HistGBDT / XGBoost на warm-up
 └── docs/
     ├── stage0_literature_and_metrics.md  # обзор методов, выбор метрик, допущения
-    └── practice_report.md          # результаты экспериментов для учебной практики
+    └── practice_report.md             # результаты экспериментов для практики
 ```
 
 ### Causal feature preparation
@@ -154,10 +158,10 @@ dataset:
 Единственный конфиг: `configs/experiment.yaml`. Ключи на английском, комментарии объясняют назначение и допустимые значения. Основные секции:
 
 - `experiment` — имя, сид, output_dir
-- `dataset` — источник (synthetic / ieee-cis / creditcard / bank_account_fraud), параметры генератора, тип дрейфа (`none` / `sudden` / `gradual`), `t0`, `width`, `interpolation` (`linear` / `sigmoid`), сид
-- `simulator` — `batch_size`, `warmup_batches`
+- `dataset` — источник (synthetic / ieee-cis / creditcard / bank_account_fraud), параметры генератора, тип дрейфа (`none` / `sudden` / `gradual`), `t0`, `width`, `interpolation` (`linear` / `sigmoid`), `prevalence` (`drift` / `constant`), сид
+- `simulator` — `batch_size`, `warmup_batches`, `adaptation_enabled`, `update_window_samples` (скользящее окно приобретённых меток для refit; `null` — обучение только на текущем батче)
 - `model` — `lightgbm` / `logistic` / `sgd` / `hist_gbdt` / `xgboost`, `class_weight` (`none` / `balanced` / `manual`), `scale_pos_weight`, `cost_fp` / `cost_fn`, гиперпараметры
-- `detector` — `enabled`, `type` (`adwin`), `delta`, `clock`, `input_signal` (`error` / `score`), `retrain_window`, `cooldown_batches`, `warmup_batches`
+- `detector` — `enabled`, `type` (`adwin` / `page_hinkley`), `delta`, `clock`, `input_signal` (`error` / `score`), `retrain_window`, `cooldown_batches`, `warmup_batches`; для Page-Hinkley вложенная секция `page_hinkley` (`threshold`, `delta`, `alpha`, `mode`, `input_signal`, `min_instances`) переопределяет плоские ключи
 - `active_learning` — `enabled`, `budget_fraction` (0.01 / 0.05 / 0.10), `total_budget`, `strategy` (`random` / `uncertainty` / `rare_aware`), `uncertainty_measure`, параметры `rare_aware`
 - `evaluation` — метрики, окно rolling PR-AUC, порог F1, уровень восстановления
 - `seeds` — список сидов для многократных запусков
@@ -205,6 +209,7 @@ pytest tests/test_active_learning.py -q  # только стадия 4
 - Парные сравнения моделей и Holm-коррекции:
   `python scripts/analyze_paired_models.py --logistic results/practice_report_10seed --histgbdt results/practice_report_10seed_histgbdt`.
 - В baseline variant active learning и detector отключены; в `adwin` active learning отключён, а в `adwin_al` включены оба механизма. Это предотвращает смешение эффектов при проверке H1–H4.
+- `al_only` отделяет эффект активного обучения от детектора, `ph_al` заменяет ADWIN на Page-Hinkley; окно `update_window_samples` задаёт объём прошлых меток для refit.
 - Все comparisons в paired Wilcoxon используют одинаковые seeds и один и тот же drift/budget/variant.
 - Для `source: creditcard` необходимо явно указать локальный CSV path и
   соответствующие `time_column`/`target_column` (обычно `Time`/`Class`);
@@ -240,14 +245,18 @@ pytest==9.2.0
 
 ## Допущения и ограничения
 
-- Python 3.11+; зафиксированный `numpy==1.26.4` официально поддерживает Python
-  до 3.12. На Python 3.13 используйте `numpy>=2` и перепроверьте остальные пины
-  из `requirements.txt`.
+- Python 3.11–3.12; `.python-version` фиксирует 3.12, потому что
+  `numpy==1.26.4` не имеет wheel для Python 3.13. На 3.13 нужен `numpy>=2` и
+  перепроверка остальных пинов из `requirements.txt`.
 - Реальные данные через kagglehub требуют аутентификации Kaggle; при её отсутствии используется синтетический генератор.
 - scikit-learn 1.9.1 / LightGBM 4.7.0 — версии из текущего индекса пакетов; при переносе окружения перепроверить совместимость.
 - river 0.23.0: ADWIN создаётся через `ADWIN(delta=..., clock=...)`; smoke-тест импорта и API пройден.
 - LightGBM на macOS требует `libomp` (`brew install libomp`); без него импорт
-  падает с `OSError`, даже если модель в конфиге — `logistic`.
+  падает с `OSError` (обычно `Library not loaded: @rpath/libomp.dylib`). Пакет
+  перехватывает `OSError` при импорте LightGBM/XGBoost и продолжает работать с
+  остальными моделями; такие конфиги нужно запускать после установки `libomp`.
+- Тесты и линтер (`ruff check --select E9,F63,F7,F82`) запускаются в GitHub
+  Actions на Python 3.11 и 3.12 (`.github/workflows/tests.yml`).
 
 ## Лицензия
 
