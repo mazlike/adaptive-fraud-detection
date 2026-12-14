@@ -922,13 +922,62 @@ Logistic: в `adwin_al` его overall PR-AUC ниже после Holm-корр�
   --histgbdt results\practice_report_10seed_histgbdt
 ```
 
-## 17. Приоритетные улучшения
+## 17. Сравнение методов взвешивания классов
+
+Дизайн: synthetic поток, Logistic Regression, вариант `adwin_al`, стратегия
+rare-aware, бюджет 5%, seeds `42`, `123`, `2026`, оба типа дрейфа. Сравниваются
+три схемы: `none` (без весов), `balanced` (вес обратно частоте класса) и
+`manual` (cost-sensitive, `cost_fp=1`, `cost_fn=10`). Всего 18 запусков, все
+успешны.
+
+| Drift | class_weight | PR-AUC | F1 | Recall@budget |
+|---|---|---:|---:|---:|
+| gradual | none | 0.0410 ± 0.0168 | 0.0631 ± 0.0389 | 0.1493 ± 0.0416 |
+| gradual | balanced | 0.0482 ± 0.0250 | 0.0607 ± 0.0312 | 0.1473 ± 0.0482 |
+| gradual | manual | 0.0469 ± 0.0207 | 0.0521 ± 0.0301 | 0.1448 ± 0.0379 |
+| sudden | none | 0.0384 ± 0.0151 | 0.0599 ± 0.0358 | 0.1268 ± 0.0354 |
+| sudden | balanced | 0.0443 ± 0.0216 | 0.0565 ± 0.0268 | 0.1269 ± 0.0399 |
+| sudden | manual | 0.0444 ± 0.0194 | 0.0494 ± 0.0271 | 0.1229 ± 0.0337 |
+
+Парные разницы к `none` по seed (оба дрейфа вместе, `n=6`):
+
+| class_weight | Δ PR-AUC | Δ F1 | Δ Recall@budget |
+|---|---:|---:|---:|
+| balanced | +0.00657 (рост в 4/6) | −0.00295 (4/6) | −0.00094 (2/6) |
+| manual | +0.00599 (6/6) | −0.01079 (0/6) | −0.00420 (0/6) |
+
+Выводы:
+
+- Взвешивание классов повышает overall PR-AUC: `balanced` — в среднем на
+  `+0.0066`, `manual` — на `+0.0060` и во всех шести парах.
+- Recall при фиксированном бюджете не растёт: адресная разметка rare-aware уже
+  отбирает редкий класс, поэтому веса не добавляют покрытия.
+- `manual` с `cost_fn=10` стабильно ухудшает F1 (все 6 пар) и recall: сильный
+  сдвиг в сторону positive повышает ranking, но ломает порог.
+- `balanced` — безопасный дефолт; `manual` оправдан только если FN дороже FP и
+  порог пересчитывается под стоимость.
+- Разброс по seed (SD `0.015–0.025`) сопоставим с эффектом, `n=3` на тип
+  дрейфа; статистическая значимость не проверялась, вывод предварительный.
+
+Артефакты:
+
+- [sweep_metrics.csv](../results/v2_imbalance_ablation/sweep_metrics.csv)
+- [imbalance_summary.csv](../results/v2_imbalance_ablation/imbalance_summary.csv)
+- [imbalance_deltas.csv](../results/v2_imbalance_ablation/imbalance_deltas.csv)
+- [imbalance_ablation_v2.yaml](../configs/imbalance_ablation_v2.yaml)
+
+```powershell
+python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep
+python scripts/analyze_imbalance.py --results results/v2_imbalance_ablation
+```
+
+## 18. Приоритетные улучшения
 
 Числа §§3–16 получены на прежней конфигурации. Пункты ниже меняют дизайн
 эксперимента, поэтому код и конфиги подготовлены, но матрица 540×2 не
 перезапускалась: старые числа и новые режимы в одном отчёте не смешиваются.
 
-### 17.1 Реализовано, требует перезапуска
+### 18.1 Реализовано, требует перезапуска
 
 | Улучшение | Где | Значение в v2-конфигах |
 |---|---|---|
@@ -940,7 +989,7 @@ Logistic: в `adwin_al` его overall PR-AUC ниже после Holm-корр�
 | Порог по прошлым данным | `evaluation.threshold_strategy` | `validation_f1` |
 | F1-порог в error-сигнале детектора | `_update_detector` берёт `f1_threshold` | — |
 | Контроль prior shift | `dataset.prevalence: constant` | отдельный прогон |
-| Сравнение дисбаланса | ключ sweep `class_weights` | `none` / `balanced` / `manual` |
+| Сравнение дисбаланса | `class_weights` + `scripts/analyze_imbalance.py` | выполнено, §17 |
 | Ленивый импорт LightGBM | `baseline.py` ловит `OSError` | — |
 
 Команды перезапуска:
@@ -957,7 +1006,7 @@ python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep
 После прогона `scripts/analyze_paired_models.py` нужно расширить на `al_only`
 и `ph_al`, чтобы §16 пересчитывался автоматически.
 
-### 17.2 Остаётся
+### 18.2 Остаётся
 
 1. **DDM и `detector_fixed`.** Page-Hinkley добавлен, DDM и вариант с
    детектором при фиксированном отборе меток — нет. Порог PH (`threshold=20`)

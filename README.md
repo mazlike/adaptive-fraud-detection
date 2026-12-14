@@ -67,6 +67,7 @@ adaptive-fraud-detection/
 │   ├── plot_results.py                # графики batch-level PR-AUC и стоимости разметки
 │   ├── analyze_sweep.py               # mean±std, ranking и paired Wilcoxon
 │   ├── analyze_paired_models.py       # межмодельные сравнения и Holm-коррекции
+│   ├── analyze_imbalance.py           # class_weight ablation: средние и paired deltas
 │   ├── plot_sweep_report.py           # отчётные графики factorial sweep
 │   ├── analyze_monthly.py             # сводка real-data метрик по времени
 │   ├── eda_report.py                  # генерация docs/eda.md
