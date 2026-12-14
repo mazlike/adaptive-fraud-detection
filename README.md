@@ -69,8 +69,10 @@ adaptive-fraud-detection/
 │   ├── analyze_paired_models.py       # межмодельные сравнения и Holm-коррекции
 │   ├── plot_sweep_report.py           # отчётные графики factorial sweep
 │   ├── analyze_monthly.py             # сводка real-data метрик по времени
+│   ├── eda_report.py                  # генерация docs/eda.md
 │   └── tune_ieee_models.py            # подбор HistGBDT / XGBoost на warm-up
 └── docs/
+    ├── eda.md                         # разведочный анализ данных
     ├── stage0_literature_and_metrics.md  # обзор методов, выбор метрик, допущения
     └── practice_report.md             # результаты экспериментов для практики
 ```

@@ -289,6 +289,7 @@ recall при увеличении бюджета, но модельное ср�
 - [paired_wilcoxon.csv](../results/practice_report_10seed/paired_wilcoxon.csv)
 - [bootstrap_ci.csv](../results/practice_report_10seed/bootstrap_ci.csv)
 - [report_experiment_10seed.yaml](../configs/report_experiment_10seed.yaml)
+- [eda.md](eda.md) — разведочный анализ synthetic, Bank Account Fraud и IEEE-CIS
 
 ## 9. Дополнительный запуск на реальном CSV
 
@@ -966,15 +967,17 @@ python -m afd.run --config configs/imbalance_ablation_v2.yaml --sweep
    формального теста упорядоченности.
 3. **Real-data пересчёт.** BAF и IEEE-CIS не перезапускались с rolling
    recovery и validation threshold; их числа относятся к прежнему дизайну.
-4. **EDA-артефакт.** Пункт 2 плана практики закрыт только текстом §3.
-5. **Ограничения старых чисел.** Запоздавшее срабатывание в §6 и §16 всё ещё
+4. **Ограничения старых чисел.** Запоздавшее срабатывание в §6 и §16 всё ещё
    считается одновременно detection и false alarm, пока v2-матрица не заменена.
    Новый допуск `false_alarm_tolerance_batches` снимает ложную тревогу, но
    `detection_delay` по-прежнему отсчитывается от первой точки дрейфа — метрики
    остаются асимметричными.
-6. **Пропуски обновлений на малом бюджете.** Если окно меток попадает на один
+5. **Пропуски обновлений на малом бюджете.** Если окно меток попадает на один
    класс, `BaselineModel.fit` пропускает обновление без счётчика. Для бюджета 1%
    это стоит отслеживать отдельной метрикой.
+
+Разведочный анализ данных вынесен в [eda.md](eda.md) и воспроизводится
+`scripts/eda_report.py`.
 
 Окружение закреплено: `.python-version` — 3.12, CI на Python 3.11/3.12 с
 `pytest` и `ruff`, инструкция по `libomp` — в README.
