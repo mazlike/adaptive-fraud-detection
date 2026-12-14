@@ -90,6 +90,35 @@ def test_sweep_creates_output_directory_and_files(tmp_path: Path) -> None:
     assert (output_dir / "sweep_batch_metrics.csv").exists()
 
 
+def test_pipeline_uses_rolling_recovery_and_false_alarm_tolerance(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    config["evaluation"].update({"recovery_metric": "rolling", "false_alarm_tolerance_batches": 2})
+
+    result = ExperimentPipeline(config).run(seed=1)
+    metrics = result["metrics"]
+
+    assert metrics["false_alarm_count"] == 0
+    assert len(metrics["recovery_time_batches"]) == 1
+    assert "pr_auc_rolling" in result["batch_results"].columns
+
+
+def test_sweep_runs_al_only_and_ph_al_variants(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    config["experiment"]["sweep"] = {
+        "drift_types": ["sudden"],
+        "budgets": [0.2],
+        "strategies": ["random"],
+        "variants": ["al_only", "ph_al"],
+    }
+    output_dir = tmp_path / "variants"
+
+    run_sweep(config, output_dir)
+
+    summary = pd.read_csv(output_dir / "sweep_metrics.csv")
+    assert set(summary["variant"]) == {"al_only", "ph_al"}
+    assert set(summary["status"]) == {"success"}
+
+
 def test_real_preprocessing_fits_imputation_and_categories_on_warmup() -> None:
     features = pd.DataFrame(
         {

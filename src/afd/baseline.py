@@ -18,12 +18,12 @@ import pandas as pd
 
 try:
     from lightgbm import LGBMClassifier
-except ImportError:  # pragma: no cover - LightGBM необязателен при импорте
+except (ImportError, OSError):  # pragma: no cover - LightGBM необязателен при импорте
     LGBMClassifier = None  # type: ignore[assignment]
 
 try:
     from xgboost import XGBClassifier
-except ImportError:  # pragma: no cover - XGBoost необязателен при импорте
+except (ImportError, OSError):  # pragma: no cover - XGBoost необязателен при импорте
     XGBClassifier = None  # type: ignore[assignment]
 
 from sklearn.linear_model import LogisticRegression, SGDClassifier
@@ -105,24 +105,18 @@ class BaselineModel:
         base_model = self._build_model(include_extra_kwargs=False)
         get_params = getattr(base_model, "get_params", None)
         if not callable(get_params):
-            raise TypeError(
-                f"Model type {self.model_type!r} does not expose estimator parameters"
-            )
+            raise TypeError(f"Model type {self.model_type!r} does not expose estimator parameters")
 
         supported_parameters = set(get_params(deep=False))
         unsupported_parameters = sorted(set(self.kwargs) - supported_parameters)
         if unsupported_parameters:
             names = ", ".join(unsupported_parameters)
-            raise ValueError(
-                f"Unsupported parameters for model_type {self.model_type!r}: {names}"
-            )
+            raise ValueError(f"Unsupported parameters for model_type {self.model_type!r}: {names}")
 
         try:
             self._build_model()
         except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"Invalid parameters for model_type {self.model_type!r}: {exc}"
-            ) from exc
+            raise ValueError(f"Invalid parameters for model_type {self.model_type!r}: {exc}") from exc
 
     def _build_model(self, *, include_extra_kwargs: bool = True) -> object:
         if self.model_type == "lightgbm":

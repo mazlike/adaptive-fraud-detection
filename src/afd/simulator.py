@@ -91,6 +91,9 @@ class StreamSimulator:
     adaptation_enabled:
         Whether acquired post-warm-up labels may update the model. Set to
         ``False`` for the static no-adaptation baseline.
+    update_window_samples:
+        When set, every post-warm-up update refits on the most recent N
+        acquired labels instead of the current batch only.
     """
 
     def __init__(
@@ -105,6 +108,7 @@ class StreamSimulator:
         seed: int = 42,
         adaptation_enabled: bool = True,
         drift_retrainer: DriftRetrainer | None = None,
+        update_window_samples: int | None = None,
     ) -> None:
         self.model = model
         self.batch_size = batch_size
@@ -116,6 +120,7 @@ class StreamSimulator:
         self.seed = seed
         self.adaptation_enabled = adaptation_enabled
         self.drift_retrainer = drift_retrainer
+        self.update_window_samples = update_window_samples
         self.drift_alarms = []
         self.retrain_batches: list[int] = []
         self.rng = np.random.default_rng(seed)
@@ -196,13 +201,9 @@ class StreamSimulator:
             yb = y_arr[start:end]
 
             if bi < self.warmup_batches:
-                context = self._process_warmup_batch(
-                    bi, start, Xb, yb, warmup_X_parts, warmup_y_parts, state
-                )
+                context = self._process_warmup_batch(bi, start, Xb, yb, warmup_X_parts, warmup_y_parts, state)
             else:
-                context = self._process_evaluation_batch(
-                    bi, start, Xb, yb, state, labeled_X_parts, labeled_y_parts
-                )
+                context = self._process_evaluation_batch(bi, start, Xb, yb, state, labeled_X_parts, labeled_y_parts)
 
             if bi < self.warmup_batches:
                 # Warm-up labels инициализируют model, но не входят в evaluation.
@@ -255,9 +256,7 @@ class StreamSimulator:
         labels_acquired = int(yb.shape[0])
         state.warmup_labels_total += labels_acquired
         self.warmup_labels_total = state.warmup_labels_total
-        return BatchContext(
-            batch_index, start, Xb, yb, np.asarray(y_score), labeled_mask, labels_acquired
-        )
+        return BatchContext(batch_index, start, Xb, yb, np.asarray(y_score), labeled_mask, labels_acquired)
 
     def _process_evaluation_batch(
         self,
@@ -274,12 +273,8 @@ class StreamSimulator:
         idx = self._acquire_labels(y_score, yb.shape[0], labeled_mask, state)
         self._update_detector(batch_index, start, yb, y_score, idx, state)
         retrain = self._should_retrain(batch_index, state)
-        self._update_model(
-            Xb, yb, idx, retrain, labeled_X_parts, labeled_y_parts
-        )
-        return BatchContext(
-            batch_index, start, Xb, yb, y_score, labeled_mask, int(idx.size)
-        )
+        self._update_model(Xb, yb, idx, retrain, labeled_X_parts, labeled_y_parts)
+        return BatchContext(batch_index, start, Xb, yb, y_score, labeled_mask, int(idx.size))
 
     def _acquire_labels(
         self,
@@ -318,10 +313,8 @@ class StreamSimulator:
         if detector.input_signal == "score":
             values = enumerate(y_score)
         else:
-            values = (
-                (offset, float(int((y_score[offset] >= 0.5) != yb[offset])))
-                for offset in idx
-            )
+            threshold = float(self.strategy_context.get("f1_threshold", 0.5))
+            values = ((offset, float(int((y_score[offset] >= threshold) != yb[offset]))) for offset in idx)
         for offset, value in values:
             detector.update(float(value), batch_index, start + int(offset))
         state.drift_alarms[:] = detector.alarms
@@ -357,6 +350,13 @@ class StreamSimulator:
             X_recent = np.concatenate(labeled_X_parts)[-self.drift_retrainer.retrain_window :]
             y_recent = np.concatenate(labeled_y_parts)[-self.drift_retrainer.retrain_window :]
             self.model.partial_fit(X_recent, y_recent)
+        elif self.update_window_samples is not None:
+            X_recent = np.concatenate(labeled_X_parts)[-self.update_window_samples :]
+            y_recent = np.concatenate(labeled_y_parts)[-self.update_window_samples :]
+            if hasattr(self.model, "partial_fit"):
+                self.model.partial_fit(X_recent, y_recent)
+            else:
+                self.model.fit(X_recent, y_recent)
         elif hasattr(self.model, "partial_fit"):
             self.model.partial_fit(Xl, yl)
         else:

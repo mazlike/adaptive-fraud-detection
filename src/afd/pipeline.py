@@ -10,7 +10,7 @@ import pandas as pd
 
 from afd.baseline import BaselineModel
 from afd.data import SyntheticStreamConfig, SyntheticStreamGenerator, load_real_dataset
-from afd.detector import ADWINDetector, DriftRetrainer
+from afd.detector import DriftRetrainer, build_detector
 from afd.features import ChronologicalFeatureAdapter
 from afd.metrics import best_f1_threshold, detection_delay, false_alarm_count, recovery_time
 from afd.simulator import StreamSimulator
@@ -65,11 +65,7 @@ class ExperimentPipeline:
         retrainer = None
         detector_cfg = cfg.get("detector", {})
         if detector_cfg.get("enabled", False):
-            detector = ADWINDetector(
-                delta=float(detector_cfg.get("delta", 0.002)),
-                clock=int(detector_cfg.get("clock", 32)),
-                input_signal=detector_cfg.get("input_signal", "error"),
-            )
+            detector = build_detector(detector_cfg)
             retrainer = DriftRetrainer(
                 detector=detector,
                 retrain_window=int(detector_cfg.get("retrain_window", 5000)),
@@ -78,6 +74,7 @@ class ExperimentPipeline:
             )
 
         budget_fraction = float(al_cfg.get("budget_fraction", 0.0)) if al_cfg.get("enabled", False) else 0.0
+        update_window = int(simulator_cfg.get("update_window_samples", 0) or 0)
         simulator = StreamSimulator(
             model=model,
             batch_size=int(simulator_cfg["batch_size"]),
@@ -89,6 +86,7 @@ class ExperimentPipeline:
             seed=seed,
             adaptation_enabled=bool(simulator_cfg.get("adaptation_enabled", True)),
             drift_retrainer=retrainer,
+            update_window_samples=update_window or None,
         )
         simulator.run(X, y)
 
@@ -107,9 +105,11 @@ class ExperimentPipeline:
         alarm_batches = sorted({alarm.batch_index for alarm in simulator.drift_alarms})
         delays = detection_delay(alarm_batches, batch_drift_points)
         metrics = simulator.overall_metrics()
+        recovery_metric = str(cfg["evaluation"].get("recovery_metric", "batch"))
+        recovery_series = frame["pr_auc_rolling"] if recovery_metric == "rolling" else frame["pr_auc"]
         recovery_values = [
             recovery_time(
-                frame["pr_auc"].to_numpy(dtype=float),
+                recovery_series.to_numpy(dtype=float),
                 drift_batch=drift_batch,
                 level=float(cfg["evaluation"].get("recovery_level", 0.95)),
             )
@@ -125,6 +125,7 @@ class ExperimentPipeline:
                 "false_alarm_count": false_alarm_count(
                     alarm_batches,
                     batch_drift_points,
+                    tolerance=int(cfg["evaluation"].get("false_alarm_tolerance_batches", 0)),
                 ),
                 "recovery_time_batches": recovery_values,
                 "retrain_batches": simulator.retrain_batches,
@@ -180,6 +181,7 @@ class ExperimentPipeline:
                 t0=int(drift.get("t0", 50_000)),
                 width=int(drift.get("width", 5_000)),
                 interpolation=drift.get("interpolation", "linear"),
+                prevalence=dataset_cfg.get("prevalence", "drift"),
                 seed=int(dataset_cfg.get("seed", 7)) + int(seed),
                 target_column=dataset_cfg.get("target_column", "isFraud"),
             )

@@ -1,6 +1,7 @@
-# Pinned requirements for adaptive-fraud-detection (Python >= 3.11).
-# Versions below were verified with `pip install -e .` in this environment
-# (Python 3.13.15, Windows). Regenerate with `pip freeze` after any change.
+# Pinned requirements for adaptive-fraud-detection (Python 3.11–3.12).
+# Versions below were verified with `pip install -r requirements.txt` in this
+# environment. numpy==1.26.4 has no wheels for Python 3.13; `.python-version`
+# pins 3.12. Regenerate with `pip freeze` after any change.
 numpy==1.26.4
 pandas==2.3.3
 scikit-learn==1.9.1

@@ -86,9 +86,9 @@ def test_prequential_ordering_predict_before_update() -> None:
     post_warmup_batches = sim.warmup_batches
     post_warmup_results = sim.results[post_warmup_batches:]
     fit_calls_after_warmup = len(model.fit_calls) - post_warmup_batches  # warmup calls
-    assert fit_calls_after_warmup == sum(
-        1 for r in post_warmup_results if r.labels_acquired > 0
-    ), f"{fit_calls_after_warmup} fits != batches-with-labels"
+    assert fit_calls_after_warmup == sum(1 for r in post_warmup_results if r.labels_acquired > 0), (
+        f"{fit_calls_after_warmup} fits != batches-with-labels"
+    )
 
 
 def test_budget_never_exceeded_per_batch() -> None:
@@ -209,7 +209,7 @@ def test_metrics_recorded_on_all_true_labels() -> None:
         seed=7,
     )
     sim.run(X, y)
-    for r in sim.results[sim.warmup_batches:]:
+    for r in sim.results[sim.warmup_batches :]:
         assert r.y_true.shape[0] == r.n_samples
         assert r.y_score.shape[0] == r.n_samples
         # pr_auc должен считаться (не NaN), если присутствуют оба класса.
@@ -232,6 +232,68 @@ def test_adaptation_can_be_disabled_for_static_baseline() -> None:
     )
     sim.run(X, y)
     assert len(model.fit_calls) == sim.warmup_batches
+
+
+def test_update_window_refits_on_recent_labels_only() -> None:
+    """Скользящее окно меток ограничивает размер refit после каждого батча."""
+    X, y, _ = _make_stream(n_samples=3000)
+    model = _TrackingModel()
+    sim = StreamSimulator(
+        model=model,
+        batch_size=500,
+        warmup_batches=1,
+        budget_fraction=0.1,
+        select_labels=_selector,
+        strategy_context={"f1_threshold": 0.5},
+        update_window_samples=120,
+        seed=7,
+    )
+    sim.run(X, y)
+
+    window_sizes = [size for size, _ in model.fit_calls[1:]]
+    assert window_sizes == [50, 100, 120, 120, 120]
+
+
+def test_update_window_yields_to_drift_retrain_window() -> None:
+    """При drift retrain модель видит retrain_window, а не update_window_samples."""
+
+    class _SilentDetector:
+        input_signal = "score"
+        alarms: list = []
+
+        def arm(self) -> None:
+            pass
+
+        def update(self, *args) -> bool:
+            return False
+
+    class _AlwaysRetrainer:
+        detector = _SilentDetector()
+        warmup_batches = 0
+        cooldown_batches = 0
+        retrain_window = 100
+        retrain_batches: list[int] = []
+
+        def should_retrain(self, batch_index: int) -> bool:
+            return True
+
+    X, y, _ = _make_stream(n_samples=3000)
+    model = _TrackingModel()
+    sim = StreamSimulator(
+        model=model,
+        batch_size=500,
+        warmup_batches=1,
+        budget_fraction=0.1,
+        select_labels=_selector,
+        strategy_context={"f1_threshold": 0.5},
+        drift_retrainer=_AlwaysRetrainer(),
+        update_window_samples=50,
+        seed=7,
+    )
+    sim.run(X, y)
+
+    window_sizes = [size for size, _ in model.fit_calls[1:]]
+    assert window_sizes == [50, 100, 100, 100, 100]
 
 
 def test_drift_position_matches_generator() -> None:
