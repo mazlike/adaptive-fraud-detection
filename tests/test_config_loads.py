@@ -13,14 +13,53 @@ from afd.run import validate_config
 
 CONFIG = Path("configs/experiment.yaml")
 
+MATRIX_CONFIGS = (
+    Path("configs/report_experiment_v2_logistic.yaml"),
+    Path("configs/report_experiment_v2_histgbdt.yaml"),
+    Path("configs/prevalence_control_v2.yaml"),
+)
+
+
+@pytest.mark.parametrize("path", MATRIX_CONFIGS)
+def test_v2_configs_use_calibrated_detector_and_short_window(path: Path) -> None:
+    """Защищает design freeze v2: калиброванные детекторы и окно 300 меток."""
+    with path.open("r", encoding="utf-8") as fh:
+        cfg = yaml.safe_load(fh)
+
+    assert cfg["detector"]["retrain_window"] == 300
+    assert cfg["detector"]["delta"] == pytest.approx(0.05)
+    assert cfg["detector"]["warmup_batches"] == 10
+    assert cfg["detector"]["page_hinkley"]["threshold"] == pytest.approx(5.0)
+    assert set(cfg["experiment"]["sweep"]["variants"]) >= {"al_only", "adwin_al", "ph_al"}
+
+
+def test_prevalence_control_matches_matrix_cells() -> None:
+    """Контроль prevalence сравнивается с матрицей в тех же ячейках."""
+    with Path("configs/prevalence_control_v2.yaml").open("r", encoding="utf-8") as fh:
+        control = yaml.safe_load(fh)
+    with Path("configs/report_experiment_v2_histgbdt.yaml").open("r", encoding="utf-8") as fh:
+        matrix = yaml.safe_load(fh)
+
+    assert control["dataset"]["prevalence"] == "constant"
+    assert control["model"]["type"] == matrix["model"]["type"]
+    assert control["seeds"] == matrix["seeds"]
+    assert set(control["experiment"]["sweep"]["strategies"]) == set(matrix["experiment"]["sweep"]["strategies"])
+    assert set(control["experiment"]["sweep"]["budgets"]) <= set(matrix["experiment"]["sweep"]["budgets"])
+
 
 def test_config_loads() -> None:
     """Проверяет разбор experiment config и наличие обязательных sections."""
     with CONFIG.open("r", encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
     required = [
-        "experiment", "dataset", "simulator", "model", "detector",
-        "active_learning", "evaluation", "seeds",
+        "experiment",
+        "dataset",
+        "simulator",
+        "model",
+        "detector",
+        "active_learning",
+        "evaluation",
+        "seeds",
     ]
     for key in required:
         assert key in cfg, f"missing config section: {key}"
