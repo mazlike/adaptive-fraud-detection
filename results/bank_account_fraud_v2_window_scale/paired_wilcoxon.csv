@@ -1,0 +1,9 @@
+left,right,metric,n_pairs,statistic,p_value,drift_type,budget_fraction,variant
+rare_aware,random,pr_auc_overall,5,0.0,1.0,observed,0.05,baseline
+rare_aware,random,recall_at_budget_overall,5,0.0,1.0,observed,0.05,baseline
+rare_aware,random,pr_auc_overall,5,1.0,0.125,observed,0.05,al_only
+rare_aware,random,recall_at_budget_overall,5,0.0,0.0625,observed,0.05,al_only
+rare_aware,random,pr_auc_overall,5,1.0,0.125,observed,0.05,recent_only
+rare_aware,random,recall_at_budget_overall,5,0.0,0.0625,observed,0.05,recent_only
+rare_aware,random,pr_auc_overall,5,1.0,0.125,observed,0.05,adwin_al
+rare_aware,random,recall_at_budget_overall,5,0.0,0.0625,observed,0.05,adwin_al
