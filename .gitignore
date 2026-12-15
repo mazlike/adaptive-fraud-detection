@@ -39,3 +39,8 @@ skills-lock.json
 checkpoint.json
 *_checkpoint.json
 *_checkpoint.jsonl
+
+# Local defense materials (not part of the repository)
+docs/*.pptx
+docs/*.docx
+docs/Текст выступления*
