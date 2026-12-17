@@ -13,8 +13,8 @@
 
 ## Что получилось
 
-Основные результаты относятся к конфигурации v2; условия и таблицы приведены
-в [отчёте](docs/practice_report.md), §20.
+Условия эксперимента и подробные таблицы приведены в
+[техническом отчёте](docs/practice_report.md).
 
 - На синтетическом потоке качество модели без обновления после дрейфа падает.
   Даже при постоянной доле мошенничества падение сохраняется; различие между
@@ -48,30 +48,29 @@
 сравнений применяется поправка Холма; результаты, интервалы и ограничения
 сохранены вместе с конфигурациями в `results/`.
 
-В матрице v2 детекторные варианты обновляются и без тревоги: при сигнале
+В матрице детекторные варианты обновляются и без тревоги: при сигнале
 используется короткое окно меток вместо обычного. Поэтому сравнение с
 `al_only` не изолирует влияние сигнала от изменения окна.
 
-## Гипотезы и результаты v2
+## Гипотезы и результаты
 
-| Гипотеза | Что проверялось | Результат v2 |
+| Гипотеза | Что проверялось | Результат |
 |---|---|---|
 | **H1** | Падает ли PR-AUC без обновления и отличается ли падение для резкого и постепенного дрейфа? | Падение есть; различие между типами дрейфа не выявлено. |
 | **H2** | Как меняются качество и восстановление модели при адаптации, и добавляет ли пользу сигнал детектора? | Короткое окно улучшило PR-AUC в проверенных условиях; отдельная польза детектора не установлена. |
 | **H3** | Отбирает ли uncertainty больше fraud, чем random, при равном бюджете? | При бюджетах 5–10% recall@budget выше; при 10% значимого роста PR-AUC не выявлено. |
-| **H4** | Превосходит ли rare-aware стратегию uncertainty? | Значимого преимущества не выявлено в синтетической матрице; на BAF v2 это сравнение не проводилось. |
+| **H4** | Превосходит ли rare-aware стратегию uncertainty? | Значимого преимущества не выявлено в синтетической матрице; на BAF это сравнение не проводилось. |
 | **H5** | Сокращается ли преимущество rare-aware над random при росте бюджета? | По recall@budget наблюдался обратный тренд. Эта метрика зависит от бюджета; отдельный тест тренда PR-AUC не проводился. |
 
-Подробные числа, интервалы и ограничения — в [§20 отчёта](docs/practice_report.md).
-Это результаты для проверенных конфигураций, не универсальные свойства методов.
+Подробные числа, интервалы и ограничения — в
+[техническом отчёте](docs/practice_report.md). Это результаты для проверенных
+конфигураций, не универсальные свойства методов.
 
 ## Документация
 
-- [Подробный отчёт об экспериментах](docs/practice_report.md) — результаты v2 в §20,
-  предыдущие эксперименты и пилоты в §§2–18;
-- [Дизайн v2 и команды запуска](docs/v2_design_and_runbook.md);
-- [Разведочный анализ данных](docs/eda.md) — синтетический пример относится
-  к прежней конфигурации на 12 000 записей, а не к матрице v2;
+- [Технический отчёт](docs/practice_report.md) — дизайн, результаты и ограничения;
+- [Дизайн эксперимента и команды запуска](docs/design_and_runbook.md);
+- [Разведочный анализ данных](docs/eda.md);
 - [Обзор методов и источников](docs/stage0_literature_and_metrics.md);
 - [Словарь терминов](GLOSSARY.md).
 
@@ -94,7 +93,7 @@ adaptive-fraud-detection/
 │   ├── report_experiment.yaml         # конфигурация факторного отчётного прогона
 │   ├── report_experiment_10seed.yaml  # расширенный прогон для отчёта
 │   ├── report_experiment_v2_*.yaml    # прогон с al_only / recent_only / ph_al
-│   ├── pilot_v2_histgbdt.yaml         # пилот v2 перед матрицей
+│   ├── pilot_v2_histgbdt.yaml         # пилот перед матрицей
 │   ├── prevalence_control_v2.yaml     # контроль постоянной доли фрода
 │   ├── strategy_extension_v2_histgbdt.yaml  # добор seeds для H3/H4
 │   ├── imbalance_ablation_v2.yaml     # сравнение class_weight
@@ -138,6 +137,7 @@ adaptive-fraud-detection/
 │   ├── eda_report.py                  # генерация docs/eda.md
 │   └── tune_ieee_models.py            # подбор HistGBDT / XGBoost на warm-up
 └── docs/
+    ├── design_and_runbook.md          # дизайн эксперимента и порядок запуска
     ├── eda.md                         # разведочный анализ данных
     ├── stage0_literature_and_metrics.md  # обзор методов, выбор метрик, допущения
     └── practice_report.md             # результаты экспериментов для практики
@@ -174,16 +174,16 @@ python -m afd.run --config configs/experiment.yaml
 скоростью и ETA. Для sweep:
 
 ```powershell
-python -m afd.run --config configs/report_experiment_10seed.yaml --sweep
+python -m afd.run --config configs/report_experiment_v2_histgbdt.yaml --sweep
 ```
 
-Порядок перезапуска v2 (пилот, матрица, контроль prevalence, добор seeds,
-BAF) — в [docs/v2_design_and_runbook.md](docs/v2_design_and_runbook.md).
+Порядок запуска эксперимента (пилот, матрица, контроль prevalence, добор seeds,
+BAF) — в [docs/design_and_runbook.md](docs/design_and_runbook.md).
 
 Запуски sweep независимы, поэтому их можно считать в несколько процессов:
 
 ```powershell
-python -m afd.run --config configs/report_experiment_10seed.yaml --sweep --workers 4
+python -m afd.run --config configs/report_experiment_v2_histgbdt.yaml --sweep --workers 4
 ```
 
 Число воркеров влияет только на время: порядок строк и значения в артефактах
@@ -199,7 +199,7 @@ Sweep сохраняет каждый успешный запуск сразу �
 исключения. Чтобы начать заново:
 
 ```powershell
-python -m afd.run --config configs/report_experiment_10seed.yaml --sweep --no-resume
+python -m afd.run --config configs/report_experiment_v2_histgbdt.yaml --sweep --no-resume
 ```
 
 Для CI или перенаправления вывода прогресс можно отключить:
@@ -264,7 +264,7 @@ dataset:
 | **3** | ADWIN детектор + дрейф-триггерное переобучение | ✅ done | `pytest tests/test_detector.py -q` |
 | **4** | Цикл активного обучения, 3 стратегии, бюджет | ✅ done | `pytest tests/test_active_learning.py -q` |
 | **5** | Конфиг-конвейер, CLI, раннер экспериментов, скрипты графиков | ✅ done | `python -m afd.run --config configs/experiment.yaml` (полный прогон) |
-| **6** | Таблицы, фигуры, выводы по H1–H5, ограничения, будущая работа | ✅ done | `python scripts/analyze_sweep.py --results results/practice_report_10seed` |
+| **6** | Таблицы, фигуры, выводы по H1–H5, ограничения, будущая работа | ✅ done | `python scripts/analyze_sweep.py --results results/v2_practice_histgbdt` |
 
 ## Модульное тестирование
 
@@ -290,9 +290,9 @@ pytest tests/test_active_learning.py -q  # только стадия 4
 - Полный factorial sweep: `python -m afd.run --config configs/experiment.yaml --sweep`.
 - Анализ sweep: `python scripts/analyze_sweep.py --results results/stage5_pipeline`.
 - Парные сравнения моделей и Holm-коррекции:
-  `python scripts/analyze_paired_models.py --logistic results/practice_report_10seed --histgbdt results/practice_report_10seed_histgbdt`.
-- В baseline active learning и detector отключены; в `adwin` active learning отключён, а в `adwin_al` включены оба механизма.
-- `al_only` — контроль без детектора, `ph_al` использует Page-Hinkley. При тревоге размер окна меняется, поэтому влияние сигнала и окна в этом сравнении смешано.
+  `python scripts/analyze_paired_models.py --logistic results/v2_practice_logistic --histgbdt results/v2_practice_histgbdt`.
+- В `baseline` active learning и detector отключены; `al_only` — контроль без детектора; `adwin_al` и `ph_al` добавляют детектор, `recent_only` — короткое окно без детектора.
+- При тревоге размер окна детекторных вариантов меняется, поэтому влияние сигнала и окна в сравнении с `al_only` смешано.
 - Все comparisons в paired Wilcoxon используют одинаковые seeds и один и тот же drift/budget/variant.
 - Для `source: creditcard` необходимо явно указать локальный CSV path и
   соответствующие `time_column`/`target_column` (обычно `Time`/`Class`);
