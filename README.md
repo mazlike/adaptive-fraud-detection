@@ -13,8 +13,8 @@
 
 ## Что получилось
 
-Условия эксперимента и подробные таблицы приведены в
-[техническом отчёте](docs/practice_report.md).
+Условия эксперимента и основные результаты описаны ниже; агрегированные
+артефакты лежат в `results/`.
 
 - На синтетическом потоке качество модели без обновления после дрейфа падает.
   Даже при постоянной доле мошенничества падение сохраняется; различие между
@@ -62,19 +62,14 @@
 | **H4** | Превосходит ли rare-aware стратегию uncertainty? | Значимого преимущества не выявлено в синтетической матрице; на BAF это сравнение не проводилось. |
 | **H5** | Сокращается ли преимущество rare-aware над random при росте бюджета? | По recall@budget наблюдался обратный тренд. Эта метрика зависит от бюджета; отдельный тест тренда PR-AUC не проводился. |
 
-Подробные числа, интервалы и ограничения — в
-[техническом отчёте](docs/practice_report.md). Это результаты для проверенных
-конфигураций, не универсальные свойства методов.
+Числа, интервалы и ограничения сохранены в `results/`. Это результаты для
+проверенных конфигураций, не универсальные свойства методов.
 
 ## Документация
 
-- [Технический отчёт](docs/practice_report.md) — дизайн, результаты и ограничения;
 - [Дизайн эксперимента и команды запуска](docs/design_and_runbook.md);
 - [Разведочный анализ данных](docs/eda.md);
-- [Обзор методов и источников](docs/stage0_literature_and_metrics.md);
 - [Словарь терминов](GLOSSARY.md).
-
-Презентации и тексты выступлений в `docs/` хранятся локально и исключены из Git.
 
 ## Стек
 
@@ -90,8 +85,8 @@ adaptive-fraud-detection/
 ├── requirements.txt                   # зафиксированные версии пакетов
 ├── configs/
 │   ├── experiment.yaml                # основной синтетический эксперимент
-│   ├── report_experiment.yaml         # конфигурация факторного отчётного прогона
-│   ├── report_experiment_10seed.yaml  # расширенный прогон для отчёта
+│   ├── report_experiment.yaml         # конфигурация факторного прогона
+│   ├── report_experiment_10seed.yaml  # расширенный прогон
 │   ├── report_experiment_v2_*.yaml    # прогон с al_only / recent_only / ph_al
 │   ├── pilot_v2_histgbdt.yaml         # пилот перед матрицей
 │   ├── prevalence_control_v2.yaml     # контроль постоянной доли фрода
@@ -110,7 +105,7 @@ adaptive-fraud-detection/
 │   ├── baseline.py                    # модель без адаптации + class/cost weights
 │   ├── detector.py                    # ADWIN / Page-Hinkley + drift-triggered retraining
 │   ├── active_learning.py             # стратегии random / uncertainty / rare_aware
-│   └── pipeline.py                    # сборка конвейера из YAML (стадия 5)
+│   └── pipeline.py                    # сборка конвейера из YAML
 ├── tests/
 │   ├── __init__.py
 │   ├── test_config_loads.py           # конфиги и точка входа
@@ -125,6 +120,7 @@ adaptive-fraud-detection/
 │   ├── test_metrics.py                # recovery, delay, false alarms, rolling PR-AUC
 │   ├── test_analyze_paired_models.py  # Holm, paired deltas, bootstrap
 │   ├── test_analyze_imbalance.py      # class_weight ablation
+│   ├── test_analyze_sweep.py          # агрегация sweep и статистика
 │   └── test_analyze_detectors.py      # парсинг alarms и сводка детекторов
 ├── scripts/
 │   ├── plot_results.py                # графики batch-level PR-AUC и стоимости разметки
@@ -132,48 +128,40 @@ adaptive-fraud-detection/
 │   ├── analyze_paired_models.py       # межмодельные сравнения и Holm-коррекции
 │   ├── analyze_imbalance.py           # class_weight ablation: средние и paired deltas
 │   ├── analyze_detectors.py           # ADWIN vs Page-Hinkley: детекция и downstream
-│   ├── plot_sweep_report.py           # отчётные графики factorial sweep
+│   ├── plot_sweep_report.py           # графики factorial sweep
 │   ├── analyze_monthly.py             # сводка real-data метрик по времени
 │   ├── eda_report.py                  # генерация docs/eda.md
 │   └── tune_ieee_models.py            # подбор HistGBDT / XGBoost на warm-up
 └── docs/
     ├── design_and_runbook.md          # дизайн эксперимента и порядок запуска
-    ├── eda.md                         # разведочный анализ данных
-    ├── stage0_literature_and_metrics.md  # обзор методов, выбор метрик, допущения
-    └── practice_report.md             # результаты экспериментов для практики
+    └── eda.md                         # разведочный анализ данных
 ```
 
-### Causal feature preparation
+### Подготовка признаков
 
 Для real-data потоков `ExperimentPipeline` использует
-`ChronologicalFeatureAdapter`. Он обучает numeric statistics и categorical
-vocabulary только на warm-up, затем преобразует поток batch за batch. Новые
-категории получают `__unknown__`, а behavioral features для configured entities
-считаются только по предыдущим строкам и сохраняют состояние между batches.
-Mutable adapter state создаётся заново для каждого run; общий cache не содержит
-состояние entity aggregation.
+`ChronologicalFeatureAdapter`. Статистики числовых признаков и словарь
+категорий обучаются только на warm-up, затем поток преобразуется batch за
+batch. Новые категории получают `__unknown__`, а поведенческие признаки для
+настроенных сущностей считаются только по предыдущим строкам и сохраняют
+состояние между батчами. Состояние адаптера создаётся заново для каждого
+запуска.
 
 ## Быстрый старт
 
-```powershell
-# 1. Активировать виртуальное окружение
-.\.venv\Scripts\Activate.ps1
-
-# 2. Установить зафиксированные зависимости и сам пакет
+```bash
+python -m venv .venv
+source .venv/bin/activate  # Windows: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 pip install -e . --no-deps
-
-# 3. Прогон тестов (должны все проходить)
 pytest -q
-
-# 4. Запуск эксперимента
 python -m afd.run --config configs/experiment.yaml
 ```
 
 Во время выполнения выводится прогресс с количеством завершённых запусков,
 скоростью и ETA. Для sweep:
 
-```powershell
+```bash
 python -m afd.run --config configs/report_experiment_v2_histgbdt.yaml --sweep
 ```
 
@@ -182,7 +170,7 @@ BAF) — в [docs/design_and_runbook.md](docs/design_and_runbook.md).
 
 Запуски sweep независимы, поэтому их можно считать в несколько процессов:
 
-```powershell
+```bash
 python -m afd.run --config configs/report_experiment_v2_histgbdt.yaml --sweep --workers 4
 ```
 
@@ -198,13 +186,13 @@ Sweep сохраняет каждый успешный запуск сразу �
 `checkpoint.json`; ошибки записываются как `status: failed` с текстом
 исключения. Чтобы начать заново:
 
-```powershell
+```bash
 python -m afd.run --config configs/report_experiment_v2_histgbdt.yaml --sweep --no-resume
 ```
 
 Для CI или перенаправления вывода прогресс можно отключить:
 
-```powershell
+```bash
 python -m afd.run --config configs/experiment.yaml --no-progress
 ```
 
@@ -252,29 +240,14 @@ dataset:
   `dataset.seed + experiment seed`, поэтому варианты при одном seed используют
   одинаковый stream, а разные seeds дают независимые paired streams.
 
-## Прогон по стадиям
-
-Репозиторий разработан поэтапно (одна стадия за раз). Состояние по стадиям:
-
-| Стадия | Содержание | Статус | Как проверить |
-|---|---|---|---|
-| **0** | Обзор методов, метрики, структура репозитория, конфиг, точка входа | ✅ done | `pytest -q`, `python -m afd.run --config configs/experiment.yaml` |
-| **1** | Загрузка данных + синтетический генератор дрейфа + тесты | ✅ done | `pytest tests/test_data.py -q` |
-| **2** | Stream simulator, prequential test-then-train, baseline, баланс классов + тесты | ✅ done | `pytest tests/test_simulator.py -q` |
-| **3** | ADWIN детектор + дрейф-триггерное переобучение | ✅ done | `pytest tests/test_detector.py -q` |
-| **4** | Цикл активного обучения, 3 стратегии, бюджет | ✅ done | `pytest tests/test_active_learning.py -q` |
-| **5** | Конфиг-конвейер, CLI, раннер экспериментов, скрипты графиков | ✅ done | `python -m afd.run --config configs/experiment.yaml` (полный прогон) |
-| **6** | Таблицы, фигуры, выводы по H1–H5, ограничения, будущая работа | ✅ done | `python scripts/analyze_sweep.py --results results/v2_practice_histgbdt` |
-
 ## Модульное тестирование
 
-```powershell
-.\.venv\Scripts\Activate.ps1
-pytest -q                     # все тесты
-pytest tests/test_data.py -q  # только стадия 1
-pytest tests/test_simulator.py -q  # только стадия 2
-pytest tests/test_detector.py -q  # только стадия 3
-pytest tests/test_active_learning.py -q  # только стадия 4
+```bash
+pytest -q
+pytest tests/test_data.py -q
+pytest tests/test_simulator.py -q
+pytest tests/test_detector.py -q
+pytest tests/test_active_learning.py -q
 ```
 
 Ключевые инварианты, которые покрыты тестами:
@@ -285,7 +258,7 @@ pytest tests/test_active_learning.py -q  # только стадия 4
 - Static baseline можно запустить с отключённым post-warm-up обновлением (`adaptation_enabled=False`).
 - ADWIN получает `error` только для приобретённых меток, а `score` — для всех наблюдений; retraining использует только recent labeled window.
 - Active learning поддерживает стратегии `random`, `uncertainty` (`margin` / `least_confidence` / `entropy`) и `rare_aware`; при отсутствии внешнего selector симулятор использует встроенный strategy-driven selector.
-- Stage 5 сохраняет исходный конфиг, метрики по seed (`metrics_by_seed.csv/json`) и batch-level результаты (`batch_metrics.csv`) в `experiment.output_dir`; оптимальный режим выбирается только после фактического сравнения этих результатов.
+- Приложение сохраняет исходный конфиг, метрики по seed (`metrics_by_seed.csv/json`) и batch-level результаты (`batch_metrics.csv`) в `experiment.output_dir`; оптимальный режим выбирается только после фактического сравнения этих результатов.
 - График результатов: `python scripts/plot_results.py --results results/stage5_pipeline`.
 - Полный factorial sweep: `python -m afd.run --config configs/experiment.yaml --sweep`.
 - Анализ sweep: `python scripts/analyze_sweep.py --results results/stage5_pipeline`.
@@ -305,39 +278,19 @@ pytest tests/test_active_learning.py -q  # только стадия 4
 - Дрейф вставлен ровно в позицию `t0` (ground truth хранится в `drift_points`).
 - Генерация детерминирована при фиксированном сиде.
 
-## Pinned requirements
+## Зависимости
 
-Версии зафиксированы после проверенной установки (`requirements.txt`):
-
-```
-numpy==1.26.4
-pandas==2.3.3
-scikit-learn==1.9.1
-scipy==1.17.1
-lightgbm==4.7.0
-xgboost==3.4.1
-river==0.23.0
-PyYAML==6.0.3
-typing_extensions==4.15.0
-matplotlib==3.11.2
-kagglehub==1.0.3
-pytest==9.2.0
-```
-
-Обновить: `pip install -e .` → `pip freeze > requirements.txt` (в `.venv`).
+Версии зафиксированы в [requirements.txt](requirements.txt). Обновить:
+`pip install -e .` → `pip freeze > requirements.txt` (в `.venv`).
 
 ## Допущения и ограничения
 
-- Python 3.11–3.12; `.python-version` фиксирует 3.12, потому что
-  `numpy==1.26.4` не имеет wheel для Python 3.13. На 3.13 нужен `numpy>=2` и
-  перепроверка остальных пинов из `requirements.txt`.
-- Реальные данные через kagglehub требуют аутентификации Kaggle; при её отсутствии используется синтетический генератор.
-- scikit-learn 1.9.1 / LightGBM 4.7.0 — версии из текущего индекса пакетов; при переносе окружения перепроверить совместимость.
-- river 0.23.0: ADWIN создаётся через `ADWIN(delta=..., clock=...)`; smoke-тест импорта и API пройден.
-- LightGBM на macOS требует `libomp` (`brew install libomp`); без него импорт
-  падает с `OSError` (обычно `Library not loaded: @rpath/libomp.dylib`). Пакет
-  перехватывает `OSError` при импорте LightGBM/XGBoost и продолжает работать с
-  остальными моделями; такие конфиги нужно запускать после установки `libomp`.
+- Python 3.11–3.12; `.python-version` фиксирует 3.12, так как `numpy==1.26.4`
+  не имеет wheel для Python 3.13.
+- Реальные данные через kagglehub требуют аутентификации Kaggle; при её
+  отсутствии используется синтетический генератор.
+- LightGBM на macOS требует `libomp` (`brew install libomp`); без него
+  соответствующие конфиги не запустятся.
 - Тесты и линтер (`ruff check --select E9,F63,F7,F82`) запускаются в GitHub
   Actions на Python 3.11 и 3.12 (`.github/workflows/tests.yml`).
 
