@@ -1,78 +1,86 @@
 # Adaptive Fraud Detection
 
-This glossary defines the domain language for chronological fraud experiments,
-where a stream is evaluated under concept drift and a constrained labeling budget.
+Глоссарий фиксирует термины для экспериментов с мошенничеством в хронологическом
+потоке, где оцениваются дрейф концепции и ограниченный бюджет разметки.
 
-## Stream evaluation
+## Оценка потока (Stream evaluation)
 
-**Batch**:
-A contiguous chronological slice of the transaction stream processed as one prediction, evaluation, labeling, and update cycle.
-_Avoid_: arbitrary chunk, shuffled batch
+**Batch (пакет)**:
+Непрерывный по времени фрагмент потока транзакций, обрабатываемый за один цикл: прогнозирование, оценка, отбор объектов для разметки и обновление модели.
+_Не использовать_: произвольный фрагмент, перемешанный пакет.
 
-**Prequential evaluation**:
-Evaluation in which a batch is predicted and scored before its acquired labels may update the model.
-_Avoid_: test split, offline validation
+**Prequential evaluation (последовательная оценка)**:
+Схема, при которой для нового пакета сначала строятся прогнозы и оценивается качество, а затем полученные метки могут использоваться для обновления модели.
+_Не путать с_: случайно перемешанной тестовой выборкой, офлайн-валидацией.
 
-**Acquired label**:
-A label explicitly selected within the labeling budget and permitted to enter model training.
-_Avoid_: observed label, available label
+**Acquired label (метка, полученная для обучения)**:
+Истинная метка объекта, отобранного для разметки в пределах бюджета и разрешённого к использованию при обучении модели.
+_Не путать с_: наблюдаемой меткой, доступной меткой.
 
-**True label**:
-The ground-truth outcome used to evaluate every sample, regardless of whether its label was acquired for training.
-_Avoid_: training label
+**True label (истинная метка)**:
+Фактический результат для каждого объекта, используемый при оценке качества независимо от того, была ли его метка отобрана для обучения.
+_Не использовать_: обучающая метка.
 
-**Warm-up**:
-The initial chronological portion used to initialize the model before post-warm-up prequential evaluation.
-_Avoid_: validation window
+**Warm-up (начальный период обучения)**:
+Начальный участок потока, используемый для подготовки модели до начала последовательной оценки на последующих данных.
+_Не путать с_: окном валидации.
 
-**Stream state**:
-The mutable state accumulated while processing a stream, including labeling spend, detector alarms, retraining events, and batch results.
-_Avoid_: global state
+**Stream state (состояние обработки потока)**:
+Состояние, накапливаемое при обработке потока: расход бюджета разметки, срабатывания детекторов, обновления модели и результаты пакетов.
+_Не использовать_: глобальное состояние.
 
-## Labeling
+## Разметка (Labeling)
 
-**Labeling budget**:
-The maximum share or total number of samples whose labels may be acquired across the stream.
-_Avoid_: annotation quota, sampling rate
+**Labeling budget (бюджет разметки)**:
+Максимальная доля объектов или их количество, метки которых разрешено получить за весь поток.
+_Не использовать_: квота аннотации, доля отбора.
 
-**Recall@budget**:
-Share of fraud instances whose labels were acquired within the labeling budget.
-_Avoid_: budget recall, top-k recall
+**Recall@budget (полнота отбора при заданном бюджете)**:
+Доля всех мошеннических объектов потока, отобранных для разметки в пределах установленного бюджета.
+_Не использовать_: бюджетная полнота, полнота top-k.
 
-**Random sampling**:
-Label acquisition that selects samples uniformly at random from each batch.
-_Avoid_: naive sampling
+**Random sampling (случайный отбор)**:
+Отбор объектов для разметки со случайным равномерным выбором внутри каждого пакета.
+_Не использовать_: наивный отбор.
 
-**Uncertainty sampling**:
-Label acquisition that selects samples closest to the decision boundary (margin, least confidence, entropy).
-_Avoid_: active learning (as a synonym)
+**Uncertainty sampling (отбор по неопределённости)**:
+Отбор для разметки объектов, в которых модель наиболее не уверена: например, близких к границе классов или имеющих низкую уверенность либо высокую энтропию.
+_Не использовать как синоним_: активное обучение.
 
-**Rare-aware sampling**:
-Label acquisition that mixes high-score and exploration shares to raise fraud recall under severe imbalance.
-_Avoid_: cost-sensitive sampling
+**Rare-aware sampling (отбор с учётом редкости класса)**:
+Отбор для разметки, который сочетает объекты с высокими оценками мошенничества и объекты для исследования, чтобы повысить полноту отбора редкого положительного класса.
+_Не путать с_: отбором с учётом стоимости ошибок.
 
-## Drift
+## Метрики качества (Quality metrics)
 
-**Prevalence**:
-Share of the positive class in the stream. In synthetic data it may change together with the concept (`drift`) or stay at the target rate (`constant`).
-_Avoid_: class imbalance (as a synonym)
+**PR-AUC (площадь под кривой точность–полнота)**:
+Метрика качества ранжирования, характеризующая соотношение точности и полноты
+при разных порогах; подходит для оценки редкого положительного класса.
+_Не использовать как синоним_: ROC-AUC.
 
-**Drift detector**:
-A per-sample monitor (ADWIN or Page-Hinkley) that raises an alarm when the mean of the observed signal shifts.
-_Avoid_: anomaly detector
+## Дрейф (Drift)
 
-**Detector alarm**:
-A detector event reported with its batch and sample position; it may trigger retraining.
-_Avoid_: drift label
+**Prevalence (доля положительного класса)**:
+Доля объектов положительного класса в потоке. В синтетических данных она может меняться вместе с концепцией (`drift`) или оставаться на заданном уровне (`constant`).
+_Не использовать как синоним_: дисбаланс классов.
 
-**Drift-triggered retraining**:
-A model update fired by a detector alarm instead of every batch, bounded by warm-up and cooldown.
-_Avoid_: online learning
+**Drift detector (детектор дрейфа)**:
+Монитор, проверяющий сигнал для каждого объекта и подающий сигнал тревоги при изменении среднего значения этого сигнала; примеры — ADWIN и Page–Hinkley.
+_Не путать с_: детектором аномалий.
 
-**Recovery time**:
-Number of post-drift batches until quality returns to a fixed share of the pre-drift level.
-_Avoid_: convergence time
+**Detector alarm (срабатывание детектора)**:
+Событие, связанное с конкретным пакетом и позицией объекта в нём; оно может запустить обновление модели.
+_Не использовать_: метка дрейфа.
 
-**Detection delay**:
-Distance in batches between a ground-truth drift point and the first alarm at or after it.
-_Avoid_: lag, latency
+**Drift-triggered retraining (обновление модели по сигналу дрейфа)**:
+Режим адаптации, при котором срабатывание детектора влияет на обновление
+модели, но не обязательно является единственным условием для обновления.
+_Не использовать как синоним_: онлайн-обучение.
+
+**Recovery time (время восстановления)**:
+Количество пакетов после дрейфа до возвращения качества к заданной доле уровня, достигнутого до дрейфа.
+_Не использовать_: время сходимости.
+
+**Detection delay (задержка обнаружения)**:
+Число пакетов между известным моментом дрейфа и первым срабатыванием детектора в этот момент или позже.
+_Не использовать_: запаздывание, задержка отклика.
